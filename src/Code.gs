@@ -1,0 +1,581 @@
+const DB_ID = "1otMiQvo4srmFuhLc-Yq_Vo9yKzNOMh2F";
+
+const APP = {
+  sheets: {
+    Categories: ['id','name','image','active','created_at','updated_at'],
+    Products: ['id','name','category','description','price','offer_price','is_offer','stock','images','active','created_at','updated_at'],
+    Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at'],
+    Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note'],
+    Settings: ['key','value']
+  },
+  imageFolder: 'Store_Images_Assets',
+  sessionTtl: 21600,
+  passwordRounds: 1200
+};
+
+function doGet(e) {
+  const page = e && e.parameter && e.parameter.page === 'admin' ? 'Admin' : 'Store';
+  return HtmlService.createHtmlOutputFromFile(page)
+    .setTitle(page === 'Admin' ? 'لوحة إدارة متجر النخبة' : 'متجر النخبة الإلكتروني')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function initDatabase() {
+  const ss = getDB_();
+  Object.keys(APP.sheets).forEach(name => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    const headers = APP.sheets[name];
+    if (sh.getLastRow() === 0) sh.appendRow(headers);
+    else {
+      const current = sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getValues()[0].map(String);
+      headers.forEach(h => { if (!current.includes(h)) { sh.getRange(1, sh.getLastColumn()+1).setValue(h); } });
+    }
+    sh.setFrozenRows(1);
+  });
+  const defaults = {
+    store_name:'متجر النخبة', store_logo:'', hero_banner:'',
+    admin_whatsapp:'963900000000', exchange_rate:'15000',
+    currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة',
+    admin_salt:'', admin_password_hash:'', image_folder_id:''
+  };
+  const existing = getSettings_();
+  Object.keys(defaults).forEach(k => { if (existing[k] === undefined) setSetting_(k, defaults[k]); });
+  if (!getSetting_('admin_password_hash')) {
+    const salt = Utilities.getUuid();
+    setSetting_('admin_salt', salt);
+    setSetting_('admin_password_hash', passwordHash_('admin123', salt));
+  }
+  let folderId = getSetting_('image_folder_id');
+  if (!folderId || !folderExists_(folderId)) {
+    const it = DriveApp.getFoldersByName(APP.imageFolder);
+    const folder = it.hasNext() ? it.next() : DriveApp.createFolder(APP.imageFolder);
+    folderId = folder.getId();
+    setSetting_('image_folder_id', folderId);
+  }
+  return {ok:true, message:'تم إعداد قاعدة البيانات ومجلد الصور.'};
+}
+
+function getPublicStoreData() {
+  ensureDb_();
+  const s = getSettings_();
+  const products = readObjects_('Products').filter(p => bool_(p.active)).map(p => ({
+    id:String(p.id), name:String(p.name), category:String(p.category||''),
+    description:String(p.description||''), price:num_(p.price), offer_price:num_(p.offer_price),
+    is_offer:bool_(p.is_offer), stock:num_(p.stock), images:split_(p.images)
+  }));
+  const categories = readObjects_('Categories').filter(c => bool_(c.active)).map(c => ({
+    id:String(c.id), name:String(c.name), image:String(c.image||'')
+  }));
+  return {
+    categories,
+    settings:{
+      store_name:s.store_name||'متجر النخبة', store_logo:s.store_logo||'',
+      hero_banner:s.hero_banner||'', store_description:s.store_description||'',
+      admin_whatsapp:s.admin_whatsapp||'', exchange_rate:num_(s.exchange_rate)||15000,
+      currency_default:s.currency_default==='SYP'?'SYP':'USD'
+    },
+    products
+  };
+}
+
+function registerCustomer(payload) {
+  ensureDb_();
+  const phone=clean_(payload.phone,25), name=clean_(payload.name,100);
+  const password=String(payload.password||''), address=clean_(payload.address,350);
+  if (!/^[0-9+]{7,20}$/.test(phone)) throw new Error('رقم الهاتف غير صحيح.');
+  if (name.length<2) throw new Error('يرجى إدخال الاسم.');
+  if (password.length<8) throw new Error('كلمة المرور يجب ألا تقل عن 8 أحرف.');
+  const lock=LockService.getScriptLock(); lock.waitLock(15000);
+  try {
+    if (find_('Customers','phone',phone)) throw new Error('رقم الهاتف مسجل مسبقاً.');
+    const salt=Utilities.getUuid(), now=new Date();
+    append_('Customers',[phone,name,passwordHash_(password,salt),salt,address,'',now,now]);
+  } finally { lock.releaseLock(); }
+  return loginCustomer({phone,password});
+}
+
+function loginCustomer(payload) {
+  ensureDb_();
+  const phone=clean_(payload.phone,25), password=String(payload.password||'');
+  const r=find_('Customers','phone',phone);
+  if (!r || passwordHash_(password,String(r.obj.salt))!==String(r.obj.password_hash))
+    throw new Error('رقم الهاتف أو كلمة المرور غير صحيحة.');
+  const token=newToken_();
+  CacheService.getScriptCache().put('customer:'+token,phone,APP.sessionTtl);
+  return {token, customer:publicCustomer_(r.obj)};
+}
+
+function getMyAccount(token) {
+  const phone=requireCustomer_(token), r=find_('Customers','phone',phone);
+  if (!r) throw new Error('الحساب غير موجود.');
+  return publicCustomer_(r.obj);
+}
+
+function updateMyAccount(token, payload) {
+  const phone=requireCustomer_(token), r=find_('Customers','phone',phone);
+  if (!r) throw new Error('الحساب غير موجود.');
+  const name=clean_(payload.name,100), address=clean_(payload.address,350);
+  if (name.length<2) throw new Error('الاسم مطلوب.');
+  updateFields_('Customers',r.row,{name,address,updated_at:new Date()});
+  return {ok:true};
+}
+
+function toggleFavorite(token, productId) {
+  const phone=requireCustomer_(token), id=clean_(productId,100);
+  if (!find_('Products','id',id)) throw new Error('المنتج غير موجود.');
+  const r=find_('Customers','phone',phone);
+  const list=split_(r.obj.favorites);
+  const next=list.includes(id)?list.filter(x=>x!==id):list.concat(id);
+  updateFields_('Customers',r.row,{favorites:next.join(','),updated_at:new Date()});
+  return next;
+}
+
+function createOrder(token, payload) {
+  const phone=requireCustomer_(token);
+  const lock=LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const customer=find_('Customers','phone',phone);
+    if (!customer) throw new Error('الحساب غير موجود.');
+    const address=clean_(payload.address||customer.obj.address,350);
+    if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
+    const currency=payload.currency==='SYP'?'SYP':'USD';
+    if (!Array.isArray(payload.items)||!payload.items.length) throw new Error('السلة فارغة.');
+    const all=readObjects_('Products'), checked=[], summary=[];
+    let subtotal=0;
+    payload.items.forEach(item=>{
+      const id=clean_(item.id,100), qty=Math.floor(num_(item.qty));
+      if (qty<1||qty>999) throw new Error('كمية غير صحيحة.');
+      const p=all.find(x=>String(x.id)===id&&bool_(x.active));
+      if (!p) throw new Error('أحد المنتجات لم يعد متاحاً.');
+      if (num_(p.stock)<qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
+      const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
+      checked.push({id,qty,price,name:String(p.name)});
+      subtotal+=price*qty;
+      summary.push(String(p.name)+' × '+qty);
+    });
+    checked.forEach(c=>{
+      const p=find_('Products','id',c.id);
+      updateFields_('Products',p.row,{stock:num_(p.obj.stock)-c.qty,updated_at:new Date()});
+    });
+    const orderId='EL-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,6).toUpperCase();
+    const rate=num_(getSetting_('exchange_rate'))||15000;
+    const total=currency==='SYP'?subtotal*rate:subtotal;
+    const messageTotal=total.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
+    const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
+    append_('Orders',[orderId,new Date(),phone,String(customer.obj.name),address,JSON.stringify(details),summary.join(' | '),subtotal,total,currency,'جديد','']);
+    const waMessage=[
+      'طلب جديد من متجر النخبة','رقم الطلب: '+orderId,
+      ...details.map(x=>x.name+' × '+x.qty+' — '+x.line_total.toFixed(2)+' USD'),
+      'الإجمالي: '+messageTotal,'الزبون: '+customer.obj.name,'الهاتف: '+phone,'العنوان: '+address
+    ].join('\n');
+    return {ok:true,order_id:orderId,total,currency,whatsapp:getSetting_('admin_whatsapp'),message:waMessage};
+  } finally { lock.releaseLock(); }
+}
+
+/* لوحة المدير */
+function adminLogin(password) {
+  ensureDb_();
+  const salt=getSetting_('admin_salt');
+  if (passwordHash_(String(password||''),salt)!==getSetting_('admin_password_hash')) throw new Error('كلمة المرور غير صحيحة.');
+  const token=newToken_();
+  CacheService.getScriptCache().put('admin:'+token,'1',APP.sessionTtl);
+  return {token};
+}
+
+function getAdminDashboard(token) {
+  requireAdmin_(token);
+
+  const customers = readObjects_('Customers').map(c => ({
+    phone: c.phone,
+    name: c.name,
+    address: c.address,
+    created_at: c.created_at
+  }));
+
+  const result = {
+    products: readObjects_('Products'),
+    categories: readObjects_('Categories'),
+    orders: readObjects_('Orders'),
+    customers: customers,
+    settings: getSettings_()
+  };
+
+  return cleanForClient_(result);
+}
+
+function cleanForClient_(value) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(
+      value,
+      Session.getScriptTimeZone(),
+      'yyyy-MM-dd HH:mm:ss'
+    );
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(cleanForClient_);
+  }
+
+  if (value && typeof value === 'object') {
+    const result = {};
+
+    Object.keys(value).forEach(key => {
+      result[key] = cleanForClient_(value[key]);
+    });
+
+    return result;
+  }
+
+  return value === undefined ? null : value;
+}
+
+function saveProduct(token,p) {
+  requireAdmin_(token);
+  const id=clean_(p.id,100)||('PR-'+Utilities.getUuid().slice(0,8).toUpperCase());
+  const name=clean_(p.name,180);
+  if (!name) throw new Error('اسم المنتج مطلوب.');
+  const values={
+    id,name,category:clean_(p.category,100),description:clean_(p.description,1500),
+    price:Math.max(0,num_(p.price)),offer_price:Math.max(0,num_(p.offer_price)),
+    is_offer:!!p.is_offer,stock:Math.max(0,Math.floor(num_(p.stock))),
+    images:Array.isArray(p.images)?p.images.join(','):String(p.images||''),
+    active:p.active!==false,updated_at:new Date()
+  };
+  const r=find_('Products','id',id);
+  if (r) updateFields_('Products',r.row,values);
+  else append_('Products',[id,values.name,values.category,values.description,values.price,values.offer_price,values.is_offer,values.stock,values.images,values.active,new Date(),new Date()]);
+  return {ok:true,id};
+}
+function deleteProduct(token,id) {
+  requireAdmin_(token);
+  const r=find_('Products','id',clean_(id,100));
+  if (r) sheet_('Products').deleteRow(r.row);
+  return {ok:true};
+}
+function setOrderStatus(token,id,status,note) {
+  requireAdmin_(token);
+  const allowed=['جديد','قيد التجهيز','مكتمل','ملغي'];
+  if (!allowed.includes(status)) throw new Error('حالة الطلب غير صالحة.');
+  const lock=LockService.getScriptLock(); lock.waitLock(15000);
+  try {
+    const r=find_('Orders','order_id',clean_(id,100));
+    if (!r) throw new Error('الطلب غير موجود.');
+    const old=String(r.obj.status||'');
+    if (status==='ملغي'&&old!=='ملغي') {
+      let items=[]; try {items=JSON.parse(r.obj.items_json||'[]');} catch(e){}
+      items.forEach(item=>{
+        const p=find_('Products','id',item.id);
+        if (p) updateFields_('Products',p.row,{stock:num_(p.obj.stock)+num_(item.qty),updated_at:new Date()});
+      });
+    }
+    if (old==='ملغي'&&status!=='ملغي') throw new Error('لا يمكن إعادة تفعيل طلب ملغي تلقائياً؛ أنشئ طلباً جديداً لتجنب خصم مخزون غير متاح.');
+    updateFields_('Orders',r.row,{status,admin_note:clean_(note,500)});
+    return {ok:true};
+  } finally {lock.releaseLock();}
+}
+
+function saveCategory(token,c) {
+  requireAdmin_(token);
+  const id=clean_(c.id,100)||('CAT-'+Utilities.getUuid().slice(0,8).toUpperCase());
+  const name=clean_(c.name,120);
+  if(!name) throw new Error('اسم التصنيف مطلوب.');
+  const values={id,name,image:clean_(c.image,1000),active:c.active!==false,updated_at:new Date()};
+  const r=find_('Categories','id',id);
+  if(r) updateFields_('Categories',r.row,values);
+  else append_('Categories',[id,name,values.image,values.active,new Date(),new Date()]);
+  return {ok:true,id};
+}
+function deleteCategory(token,id) {
+  requireAdmin_(token);
+  const key=clean_(id,100);
+  const used=readObjects_('Products').some(p=>String(p.category)===key);
+  if(used) throw new Error('لا يمكن حذف تصنيف مرتبط بمنتجات. غيّر تصنيف المنتجات أولاً.');
+  const r=find_('Categories','id',key);
+  if(r) sheet_('Categories').deleteRow(r.row);
+  return {ok:true};
+}
+function saveCustomerByAdmin(token,c) {
+  requireAdmin_(token);
+  const phone=clean_(c.phone,25), name=clean_(c.name,100), address=clean_(c.address,350);
+  if(!/^[0-9+]{7,20}$/.test(phone)) throw new Error('رقم الهاتف غير صحيح.');
+  if(name.length<2) throw new Error('اسم الزبون مطلوب.');
+  const r=find_('Customers','phone',phone);
+  if(r) {
+    const fields={name,address,updated_at:new Date()};
+    if(c.password) {
+      if(String(c.password).length<8) throw new Error('كلمة المرور يجب ألا تقل عن 8 أحرف.');
+      const salt=Utilities.getUuid(); fields.salt=salt; fields.password_hash=passwordHash_(String(c.password),salt);
+    }
+    updateFields_('Customers',r.row,fields);
+  } else {
+    if(String(c.password||'').length<8) throw new Error('كلمة مرور الزبون مطلوبة (8 أحرف على الأقل).');
+    const salt=Utilities.getUuid();
+    append_('Customers',[phone,name,passwordHash_(String(c.password),salt),salt,address,'',new Date(),new Date()]);
+  }
+  return {ok:true};
+}
+function deleteCustomer(token,phone) {
+  requireAdmin_(token);
+  const r=find_('Customers','phone',clean_(phone,25));
+  if(r) sheet_('Customers').deleteRow(r.row);
+  return {ok:true};
+}
+function saveOrderByAdmin(token,o) {
+  requireAdmin_(token);
+  const id=clean_(o.order_id,100)||('EL-ADM-'+Utilities.getUuid().slice(0,8).toUpperCase());
+  const phone=clean_(o.customer_phone,25), name=clean_(o.customer_name,100);
+  const address=clean_(o.address,350), total=num_(o.total);
+  const status=clean_(o.status,40)||'جديد';
+  if(!name||!phone||!address) throw new Error('اسم الزبون والهاتف والعنوان مطلوبة.');
+  if(!['جديد','قيد التجهيز','مكتمل','ملغي'].includes(status)) throw new Error('حالة الطلب غير صالحة.');
+  const fields={order_id:id,customer_phone:phone,customer_name:name,address,total,currency:o.currency==='SYP'?'SYP':'USD',status,admin_note:clean_(o.admin_note,500)};
+  const r=find_('Orders','order_id',id);
+  if(r) {
+    const oldStatus=String(r.obj.status||'');
+    if(oldStatus==='ملغي' && status!=='ملغي') throw new Error('لا يمكن إعادة تفعيل طلب ملغي تلقائياً؛ أنشئ طلباً جديداً.');
+    if(status==='ملغي' && oldStatus!=='ملغي') {
+      let items=[]; try { items=JSON.parse(r.obj.items_json||'[]'); } catch(e) {}
+      items.forEach(item=>{
+        const product=find_('Products','id',item.id);
+        if(product) updateFields_('Products',product.row,{stock:num_(product.obj.stock)+num_(item.qty),updated_at:new Date()});
+      });
+    }
+    updateFields_('Orders',r.row,fields);
+  } else {
+    append_('Orders',[id,new Date(),phone,name,address,'[]','طلب مضاف من لوحة الإدارة',total,total,fields.currency,status,fields.admin_note]);
+  }
+  return {ok:true,id};
+}
+function deleteOrder(token,id) {
+  requireAdmin_(token);
+  const r=find_('Orders','order_id',clean_(id,100));
+  if(r) sheet_('Orders').deleteRow(r.row);
+  return {ok:true};
+}
+
+function saveStoreSettings(token,s) {
+  requireAdmin_(token);
+  ['store_name','store_logo','hero_banner','admin_whatsapp','exchange_rate','store_description','currency_default'].forEach(k=>{
+    if (s[k]!==undefined) setSetting_(k,String(s[k]));
+  });
+  if (s.new_admin_password) {
+    if (String(s.new_admin_password).length<10) throw new Error('كلمة مرور المدير يجب ألا تقل عن 10 أحرف.');
+    const salt=Utilities.getUuid();
+    setSetting_('admin_salt',salt);
+    setSetting_('admin_password_hash',passwordHash_(String(s.new_admin_password),salt));
+  }
+  return {ok:true};
+}
+function adminResetCustomerPassword(token,phone,newPassword) {
+  requireAdmin_(token);
+  if (String(newPassword||'').length<8) throw new Error('كلمة المرور يجب ألا تقل عن 8 أحرف.');
+  const r=find_('Customers','phone',clean_(phone,25));
+  if (!r) throw new Error('الزبون غير موجود.');
+  const salt=Utilities.getUuid();
+  updateFields_('Customers',r.row,{salt,password_hash:passwordHash_(String(newPassword),salt),updated_at:new Date()});
+  return {ok:true};
+}
+function uploadProductImage(token,dataUrl,mime,name) {
+  requireAdmin_(token);
+  if (!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('يسمح بصور JPG وPNG وWEBP فقط.');
+  const base64=String(dataUrl||'').split(',').pop();
+  const bytes=Utilities.base64Decode(base64);
+  if (bytes.length>5*1024*1024) throw new Error('حجم الصورة أكبر من 5 ميغابايت.');
+  const folder=DriveApp.getFolderById(getSetting_('image_folder_id'));
+  const file=folder.createFile(Utilities.newBlob(bytes,mime,clean_(name,100)||'product-image'));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  return {url:'https://drive.google.com/uc?export=view&id='+file.getId()};
+}
+
+/* أدوات داخلية */
+function getDB_(){return SpreadsheetApp.openById(DB_ID);}
+function ensureDb_(){const ss=getDB_();if(!ss.getSheetByName('Products'))initDatabase();}
+function sheet_(name){const s=getDB_().getSheetByName(name);if(!s)throw new Error('قاعدة البيانات غير مهيأة. شغّل initDatabase.');return s;}
+function readObjects_(name){const s=sheet_(name),v=s.getDataRange().getValues();if(v.length<2)return [];const h=v[0].map(String);return v.slice(1).filter(r=>r.some(x=>x!==''&&x!==null)).map(r=>{const o={};h.forEach((k,i)=>o[k]=r[i]);return o;});}
+function find_(name,key,value){const s=sheet_(name),v=s.getDataRange().getValues();if(!v.length)return null;const i=v[0].indexOf(key);if(i<0)return null;for(let n=1;n<v.length;n++)if(String(v[n][i])===String(value))return {row:n+1,obj:Object.fromEntries(v[0].map((k,j)=>[k,v[n][j]]))};return null;}
+function append_(name,row){sheet_(name).appendRow(row);}
+function updateFields_(name,row,fields){const s=sheet_(name),h=s.getRange(1,1,1,s.getLastColumn()).getValues()[0];Object.keys(fields).forEach(k=>{const i=h.indexOf(k);if(i>=0)s.getRange(row,i+1).setValue(fields[k]);});}
+function getSettings_(){const out={};readObjects_('Settings').forEach(r=>out[String(r.key)]=String(r.value));return out;}
+function getSetting_(k){const r=find_('Settings','key',k);return r?String(r.obj.value):'';}
+function setSetting_(k,v){const r=find_('Settings','key',k);if(r)sheet_('Settings').getRange(r.row,2).setValue(v);else append_('Settings',[k,v]);}
+function passwordHash_(password,salt){let bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+'|'+String(password),Utilities.Charset.UTF_8);for(let i=1;i<APP.passwordRounds;i++)bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes.concat(Utilities.newBlob(String(salt)+i).getBytes()));return bytes.map(b=>(b<0?b+256:b).toString(16).padStart(2,'0')).join('');}
+function newToken_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
+function requireCustomer_(t){const p=CacheService.getScriptCache().get('customer:'+String(t||''));if(!p)throw new Error('انتهت الجلسة؛ سجل الدخول مجدداً.');return p;}
+function requireAdmin_(t){if(CacheService.getScriptCache().get('admin:'+String(t||''))!=='1')throw new Error('انتهت جلسة المدير؛ سجل الدخول مجدداً.');}
+function publicCustomer_(c){return {phone:String(c.phone),name:String(c.name),address:String(c.address||''),favorites:split_(c.favorites)};}
+function clean_(v,n){return String(v==null?'':v).trim().replace(/[<>]/g,'').slice(0,n);}
+function num_(v){const n=Number(v);return Number.isFinite(n)?n:0;}
+function bool_(v){return v===true||String(v).toLowerCase()==='true'||String(v)==='1';}
+
+function split_(v) {
+  if (!v) return [];
+
+  if (Array.isArray(v)) {
+    return v.map(x => String(x).trim()).filter(Boolean);
+  }
+
+  const text = String(v).trim();
+  if (!text) return [];
+
+  // دعم الصور المحفوظة بصيغة JSON
+  if (text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.map(x => String(x).trim()).filter(Boolean);
+      }
+    } catch (e) {}
+  }
+
+  // دعم الروابط المفصولة بفواصل أو أسطر
+  return text.split(/[\n\r,]+/)
+    .map(x => x.trim())
+    .filter(Boolean);
+}
+
+function folderExists_(id){try{DriveApp.getFolderById(id).getName();return true;}catch(e){return false;}}
+
+function uploadAdminImage(token,dataUrl,mime,name) {
+  return uploadProductImage(token,dataUrl,mime,name);
+}
+function testDatabaseConnection() {
+  const db = SpreadsheetApp.openById(DB_ID);
+
+  Logger.log("اسم قاعدة البيانات: " + db.getName());
+
+  db.getSheets().forEach(sheet => {
+    Logger.log("اسم الورقة: " + sheet.getName());
+  });
+}
+function inspectDatabase() {
+  const db = SpreadsheetApp.openById(DB_ID);
+
+  db.getSheets().forEach(sheet => {
+    const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    Logger.log("===== " + sheet.getName() + " =====");
+    Logger.log(headers.join(" | "));
+  });
+}
+function testAdminDataRead() {
+  const ss = SpreadsheetApp.openById(DB_ID);
+
+  const products = readObjects_('Products');
+  const categories = readObjects_('Categories');
+
+  Logger.log('اسم قاعدة البيانات: ' + ss.getName());
+
+  Logger.log('عدد المنتجات المقروءة: ' + products.length);
+  Logger.log('عدد التصنيفات المقروءة: ' + categories.length);
+
+  Logger.log('أسماء المنتجات: ' +
+    products.map(p => p.name).join(' | '));
+
+  Logger.log('أسماء التصنيفات: ' +
+    categories.map(c => c.name).join(' | '));
+
+  Logger.log('أعمدة المنتجات: ' +
+    Object.keys(products[0] || {}).join(' | '));
+
+  Logger.log('أعمدة التصنيفات: ' +
+    Object.keys(categories[0] || {}).join(' | '));
+}
+function testDashboardData() {
+  const result = {
+    products: readObjects_('Products'),
+    categories: readObjects_('Categories'),
+    orders: readObjects_('Orders'),
+    customers: readObjects_('Customers'),
+    settings: getSettings_()
+  };
+
+  Logger.log(JSON.stringify({
+    productsCount: result.products.length,
+    categoriesCount: result.categories.length,
+    productNames: result.products.map(p => p.name),
+    categoryNames: result.categories.map(c => c.name)
+  }));
+
+  return result;
+}
+function testDashboardFunction() {
+  const products = readObjects_('Products');
+  const categories = readObjects_('Categories');
+
+  const result = {
+    productsCount: products.length,
+    categoriesCount: categories.length,
+    productNames: products.map(p => p.name),
+    categoryNames: categories.map(c => c.name),
+    dashboardFunctionExists: typeof getAdminDashboard === 'function'
+  };
+
+  Logger.log(JSON.stringify(result));
+  return result;
+}
+function debugAdminDashboard() {
+  const products = readObjects_('Products');
+  const categories = readObjects_('Categories');
+
+  Logger.log(JSON.stringify({
+    success: true,
+    productsCount: products.length,
+    categoriesCount: categories.length,
+    products: products.map(p => p.name),
+    categories: categories.map(c => c.name)
+  }));
+}
+function diagnoseAdminDashboard(token) {
+  try {
+    requireAdmin_(token);
+
+    const products = readObjects_('Products');
+    const categories = readObjects_('Categories');
+
+    return {
+      ok: true,
+      productsCount: products.length,
+      categoriesCount: categories.length,
+      productNames: products.map(p => p.name),
+      categoryNames: categories.map(c => c.name)
+    };
+
+  } catch (e) {
+    return {
+      ok: false,
+      error: String(e.message || e)
+    };
+  }
+}
+
+function diagnoseOriginalDashboard(token) {
+  try {
+    const result = getAdminDashboard(token);
+
+    return {
+      success: true,
+      isNull: result === null,
+      isUndefined: result === undefined,
+      keys: result ? Object.keys(result) : [],
+      productsCount: result?.products?.length ?? -1,
+      categoriesCount: result?.categories?.length ?? -1
+    };
+
+  } catch (e) {
+    return {
+      success: false,
+      error: String(e.message || e)
+    };
+  }
+}
+function testStoreImages() {
+  const products = readObjects_('Products');
+  const categories = readObjects_('Categories');
+
+  Logger.log(JSON.stringify({
+    productImageRaw: products[0]?.images || '',
+    productImagesParsed: split_(products[0]?.images),
+    categoryImageRaw: categories[0]?.image || ''
+  }));
+}
