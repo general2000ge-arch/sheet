@@ -80,6 +80,47 @@ function getPublicStoreData() {
   };
 }
 
+
+function createInvoicePdf(payload) {
+  if (!payload || !Array.isArray(payload.items) || payload.items.length > 100) {
+    throw new Error('بيانات الفاتورة غير صالحة.');
+  }
+  const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  }[ch]));
+  const imageIdFromUrl = value => {
+    const url = String(value || '');
+    if (!/^https:\/\/(drive\.google\.com|lh3\.googleusercontent\.com)\//i.test(url)) return '';
+    const queryId = url.match(/[?&]id=([A-Za-z0-9_-]+)/);
+    const pathId = url.match(/\/d\/([A-Za-z0-9_-]+)/);
+    return queryId ? queryId[1] : (pathId ? pathId[1] : '');
+  };
+  const rows = payload.items.map(item => {
+    const name = esc(item.name).slice(0, 300);
+    const category = esc(item.category).slice(0, 200);
+    const quantity = Math.max(1, Math.min(999, Math.floor(Number(item.quantity) || 1)));
+    const unitPrice = esc(item.unitPrice).slice(0, 80);
+    const lineTotal = esc(item.lineTotal).slice(0, 80);
+    const imageId = imageIdFromUrl(item.image);
+    const imageUrl = imageId ? 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(imageId) + '&sz=w240' : '';
+    const image = imageUrl
+      ? '<img class="product-image" src="' + esc(imageUrl) + '" alt="' + name + '">'
+      : '<span class="image-fallback">—</span>';
+    return '<tr><td class="image-cell">' + image + '</td><td><strong>' + name + '</strong><small>' + category + '</small></td><td class="number">' + quantity + '</td><td class="number">' + unitPrice + '</td><td class="number total-cell">' + lineTotal + '</td></tr>';
+  }).join('');
+  const storeName = esc(payload.storeName || 'متجر النخبة').slice(0, 200);
+  const totalText = esc(payload.totalText || '').slice(0, 80);
+  const date = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const html = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>' +
+    '*{box-sizing:border-box}body{margin:0;background:#fff;color:#172033;font-family:Arial,Tahoma,sans-serif}.invoice{max-width:900px;margin:0 auto;background:#fff}.invoice-header{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:28px 30px;background:#1e3a8a;color:#fff;border-bottom:5px solid #d97706}.eyebrow{font-size:12px;color:#fde68a;margin-bottom:8px}.invoice-header h1{font-size:26px;margin:0 0 7px}.invoice-header p{margin:0;color:#dbeafe;font-size:14px}.datebox{text-align:left;background:#ffffff18;border:1px solid #ffffff35;padding:12px 16px;border-radius:12px;min-width:145px}.datebox small{display:block;color:#bfdbfe;margin-bottom:6px}.content{padding:24px 30px}.intro{margin:0 0 16px;color:#64748b;font-size:14px}table{width:100%;border-collapse:collapse;border:1px solid #e2e8f0}thead{background:#f1f5f9}th{font-size:13px;color:#475569}td,th{padding:11px 9px;text-align:right;border-bottom:1px solid #e2e8f0}tbody tr{break-inside:avoid}.image-cell{width:78px}.product-image{display:block;width:60px;height:60px;border-radius:9px;object-fit:cover;background:#f1f5f9}.image-fallback{display:grid;width:60px;height:60px;border-radius:9px;background:#f1f5f9;color:#94a3b8;place-items:center}td strong{display:block;font-size:14px}td small{display:block;margin-top:5px;color:#64748b;font-size:12px}.number{text-align:center;white-space:nowrap}.total-cell{font-weight:bold;color:#1e3a8a}.summary{display:flex;justify-content:flex-end;margin-top:18px}.grand-total{min-width:260px;padding:15px 18px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:11px;display:flex;justify-content:space-between;gap:18px}.grand-total strong{font-size:19px;color:#1e3a8a}.note{margin:18px 0 0;color:#64748b;font-size:12px;line-height:1.8}@page{size:A4;margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}' +
+    '</style></head><body><main class="invoice"><header class="invoice-header"><div><div class="eyebrow">متجر إلكتروني</div><h1>' + storeName + '</h1><p>فاتورة مبدئية</p></div><div class="datebox"><small>تاريخ الإصدار</small><strong>' + date + '</strong></div></header><section class="content"><p class="intro">تفاصيل المنتجات والكميات والأسعار</p><table><thead><tr><th>الصورة</th><th>المنتج</th><th class="number">الكمية</th><th class="number">سعر الوحدة</th><th class="number">الإجمالي</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="5" style="text-align:center;padding:24px">لا توجد منتجات في السلة.</td></tr>') +
+    '</tbody></table><div class="summary"><div class="grand-total"><span>الإجمالي الكلي</span><strong>' + totalText + '</strong></div></div><p class="note">هذه فاتورة مبدئية قبل تأكيد الطلب. نشكركم لاختياركم ' + storeName + '.</p></section></main></body></html>';
+  const fileName = 'invoice-' + date + '.pdf';
+  const pdf = HtmlService.createHtmlOutput(html).setTitle('فاتورة ' + storeName).getAs(MimeType.PDF).setName(fileName);
+  return {fileName, base64:Utilities.base64Encode(pdf.getBytes())};
+}
+
 function registerCustomer(payload) {
   ensureDb_();
   const phone=clean_(payload.phone,25), name=clean_(payload.name,100);

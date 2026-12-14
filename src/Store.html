@@ -81,29 +81,38 @@ function favorite(id){if(!token){openAccount();return}server('toggleFavorite',to
 function showFavorites(){if(!account){openAccount();return}favoritesOnly=true;filter='الكل';render()}
 function checkout(){if(!token){openAccount();return}if(!cart.length)return alert('السلة فارغة.');server('createOrder',token,{items:cart,currency:$('currency').value,address:$('orderAddress').value}).then(r=>{alert('تم تسجيل الطلب '+r.order_id);cart=[];persist();updateCart();hide('cart');if(r.whatsapp)window.open('https://wa.me/'+encodeURIComponent(r.whatsapp)+'?text='+encodeURIComponent(r.message),'_blank')}).catch(msg)}
 function printInvoice(){
-  const rows=cart.map(x=>{
-    const p=data.products.find(y=>y.id===x.id);
-    if(!p)return '';
-    const price=p.is_offer&&p.offer_price>0?p.offer_price:p.price;
-    const image=p.images[0]?p.images[0].replace('uc?export=view&id=','thumbnail?id=')+'&sz=w240':'';
-    return `<tr><td class="image-cell">${image?`<img class="product-image" src="${esc(image)}" alt="${esc(p.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="image-fallback">—</span>`:'<span class="image-fallback">—</span>'}</td><td><strong>${esc(p.name)}</strong><small>${esc(p.category||'')}</small></td><td class="number">${x.qty}</td><td class="number">${cash(price)}</td><td class="number total-cell">${cash(price*x.qty)}</td></tr>`;
-  }).join('');
   const total=cart.reduce((sum,x)=>{
     const p=data.products.find(y=>y.id===x.id);
     return sum+(p?(p.is_offer&&p.offer_price>0?p.offer_price:p.price)*x.qty:0);
   },0);
-  const storeName=esc(data.settings.store_name||'متجر النخبة');
-  const date=new Date().toLocaleDateString('ar',{year:'numeric',month:'long',day:'numeric'});
+  const payload={
+    storeName:data.settings.store_name||'متجر النخبة',
+    totalText:cash(total),
+    items:cart.map(x=>{
+      const p=data.products.find(y=>y.id===x.id);
+      if(!p)return null;
+      const price=p.is_offer&&p.offer_price>0?p.offer_price:p.price;
+      return {name:p.name,category:p.category,quantity:x.qty,unitPrice:cash(price),lineTotal:cash(price*x.qty),image:p.images[0]||''};
+    }).filter(Boolean)
+  };
   const w=window.open('','_blank');
-  if(!w)return alert('يرجى السماح بالنوافذ المنبثقة لفتح الفاتورة.');
-  w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>فاتورة ${storeName}</title><style>
-    *{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#172033;font-family:Tahoma,Arial,sans-serif}.invoice{max-width:900px;margin:28px auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 12px 40px #0f172a18}.invoice-header{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:30px 34px;background:linear-gradient(120deg,#172554,#1e3a8a);color:#fff;border-bottom:5px solid #d97706}.eyebrow{font-size:12px;letter-spacing:.5px;color:#fde68a;margin-bottom:8px}.invoice-header h1{font-size:27px;margin:0 0 7px}.invoice-header p{margin:0;color:#dbeafe;font-size:14px}.datebox{text-align:left;background:#ffffff18;border:1px solid #ffffff35;padding:12px 16px;border-radius:12px;min-width:150px}.datebox small{display:block;color:#bfdbfe;margin-bottom:6px}.datebox strong{font-size:14px}.content{padding:26px 34px}.intro{margin:0 0 18px;color:#64748b;font-size:14px}table{width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden}thead{background:#f1f5f9}th{font-size:13px;color:#475569;font-weight:bold}td,th{padding:12px 10px;text-align:right;border-bottom:1px solid #e2e8f0}tbody tr:last-child td{border-bottom:0}tbody tr{break-inside:avoid}.image-cell{width:82px}.product-image{display:block;width:62px;height:62px;border-radius:10px;object-fit:cover;background:#f1f5f9}.image-fallback{display:none;width:62px;height:62px;border-radius:10px;background:#f1f5f9;color:#94a3b8;place-items:center}.image-cell>.image-fallback:only-child{display:grid}td strong{display:block;font-size:14px}td small{display:block;margin-top:5px;color:#64748b;font-size:12px}.number{text-align:center;white-space:nowrap}.total-cell{font-weight:bold;color:#1e3a8a}.summary{display:flex;justify-content:flex-end;margin-top:18px}.grand-total{min-width:270px;padding:16px 18px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;display:flex;justify-content:space-between;align-items:center;gap:18px}.grand-total span{color:#475569}.grand-total strong{font-size:20px;color:#1e3a8a}.note{margin:20px 0 0;color:#64748b;font-size:12px;line-height:1.8}.actions{display:flex;justify-content:center;padding:0 34px 28px}.print-button{border:0;border-radius:10px;background:#1e3a8a;color:white;padding:12px 22px;font-weight:bold;font-size:14px;cursor:pointer}.print-button:hover{background:#172554}@page{size:A4;margin:12mm}@media print{body{background:#fff}.invoice{max-width:none;margin:0;border-radius:0;box-shadow:none}.invoice-header{-webkit-print-color-adjust:exact;print-color-adjust:exact}.actions{display:none}.content{padding:20px 24px}.grand-total,.image-fallback{-webkit-print-color-adjust:exact;print-color-adjust:exact}thead{display:table-header-group}tr{break-inside:avoid}}
-  </style></head><body><main class="invoice"><header class="invoice-header"><div><div class="eyebrow">متجر إلكتروني</div><h1>${storeName}</h1><p>فاتورة مبدئية</p></div><div class="datebox"><small>تاريخ الإصدار</small><strong>${date}</strong></div></header><section class="content"><p class="intro">تفاصيل المنتجات والكميات والأسعار</p><table><thead><tr><th>الصورة</th><th>المنتج</th><th class="number">الكمية</th><th class="number">سعر الوحدة</th><th class="number">الإجمالي</th></tr></thead><tbody>${rows||'<tr><td colspan="5" style="text-align:center;color:#64748b;padding:24px">لا توجد منتجات في السلة.</td></tr>'}</tbody></table><div class="summary"><div class="grand-total"><span>الإجمالي الكلي</span><strong>${cash(total)}</strong></div></div><p class="note">هذه فاتورة مبدئية قبل تأكيد الطلب. نشكركم لاختياركم ${storeName}.</p></section><div class="actions"><button class="print-button" onclick="Promise.all(Array.from(document.images).map(i=>i.decode().catch(()=>undefined))).then(()=>window.print())">طباعة / حفظ PDF</button></div></main></body></html>`);
-  w.addEventListener('load',()=>{
-    Promise.all(Array.from(w.document.images).map(img=>img.decode().catch(()=>undefined)))
-      .then(()=>{if(!w.closed){w.focus();w.print();}});
-  },{once:true});
+  if(!w)return alert('يرجى السماح بالنوافذ المنبثقة لفتح ملف PDF.');
+  w.document.write('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>إنشاء الفاتورة</title><body style="font-family:Tahoma,Arial,sans-serif;padding:30px;text-align:center;color:#1e3a8a">جارٍ إنشاء ملف الفاتورة PDF...</body></html>');
   w.document.close();
+  google.script.run
+    .withSuccessHandler(result=>{
+      try{
+        const binary=atob(result.base64);
+        const bytes=new Uint8Array(binary.length);
+        for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+        const pdfFile=new File([new Blob([bytes],{type:'application/pdf'})],result.fileName||'invoice.pdf',{type:'application/pdf'});
+        w.location.replace(URL.createObjectURL(pdfFile));
+      }catch(e){w.document.body.textContent='تعذر فتح ملف PDF.';}
+    })
+    .withFailureHandler(error=>{
+      if(!w.closed)w.document.body.textContent='تعذر إنشاء PDF: '+(error&&error.message?error.message:'حدث خطأ غير متوقع.');
+    })
+    .createInvoicePdf(payload);
 }
 boot();
 </script></body></html>
