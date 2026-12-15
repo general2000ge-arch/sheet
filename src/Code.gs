@@ -5,7 +5,7 @@ const APP = {
     Categories: ['id','name','image','active','created_at','updated_at'],
     Products: ['id','name','category','description','price','offer_price','is_offer','stock','images','active','created_at','updated_at'],
     Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at'],
-    Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note'],
+    Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note','request_id'],
     Settings: ['key','value']
   },
   imageFolder: 'Store_Images_Assets',
@@ -176,11 +176,19 @@ function toggleFavorite(token, productId) {
 }
 
 function createOrder(token, payload) {
+  payload=payload||{};
   const phone=requireCustomer_(token);
   const lock=LockService.getScriptLock(); lock.waitLock(20000);
   try {
     const customer=find_('Customers','phone',phone);
     if (!customer) throw new Error('الحساب غير موجود.');
+    ensureColumn_('Orders','request_id');
+    const requestId=normalizeRequestId_(payload.request_id);
+    const previous=readObjects_('Orders').find(o=>hasRequestId_(o.request_id,requestId));
+    if (previous) {
+      if (String(previous.customer_phone)!==phone) throw new Error('رقم محاولة الطلب غير صالح.');
+      return {ok:true,duplicate:true,order_id:String(previous.order_id),total:num_(previous.total),currency:String(previous.currency||'USD'),whatsapp:getSetting_('admin_whatsapp'),message:'تم تسجيل هذا الطلب مسبقاً.'};
+    }
     const address=clean_(payload.address||customer.obj.address,350);
     if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
     const currency=payload.currency==='SYP'?'SYP':'USD';
@@ -206,7 +214,7 @@ function createOrder(token, payload) {
     const rate=num_(getSetting_('exchange_rate'))||15000;
     const total=currency==='SYP'?subtotal*rate:subtotal;
     const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
-    append_('Orders',[orderId,new Date(),phone,String(customer.obj.name),address,JSON.stringify(details),summary.join(' | '),subtotal,total,currency,'جديد','']);
+    appendObject_('Orders',{order_id:orderId,date:new Date(),customer_phone:phone,customer_name:String(customer.obj.name),address,items_json:JSON.stringify(details),items_summary:summary.join(' | '),subtotal,total,currency,status:'جديد',admin_note:'',request_id:requestId});
     const storeName=getSetting_('store_name')||'متجر النخبة';
     const waMessage=[
       'طلب جديد — '+storeName,
@@ -459,9 +467,13 @@ function uploadProductImage(token,dataUrl,mime,name) {
 function getDB_(){return SpreadsheetApp.openById(DB_ID);}
 function ensureDb_(){const ss=getDB_();if(!ss.getSheetByName('Products'))initDatabase();}
 function sheet_(name){const s=getDB_().getSheetByName(name);if(!s)throw new Error('قاعدة البيانات غير مهيأة. شغّل initDatabase.');return s;}
+function ensureColumn_(name,column){const s=sheet_(name),last=Math.max(s.getLastColumn(),1),headers=s.getRange(1,1,1,last).getValues()[0].map(String);if(!headers.includes(column))s.getRange(1,last+1).setValue(column);}
 function readObjects_(name){const s=sheet_(name),v=s.getDataRange().getValues();if(v.length<2)return [];const h=v[0].map(String);return v.slice(1).filter(r=>r.some(x=>x!==''&&x!==null)).map(r=>{const o={};h.forEach((k,i)=>o[k]=r[i]);return o;});}
 function find_(name,key,value){const s=sheet_(name),v=s.getDataRange().getValues();if(!v.length)return null;const i=v[0].indexOf(key);if(i<0)return null;for(let n=1;n<v.length;n++)if(String(v[n][i])===String(value))return {row:n+1,obj:Object.fromEntries(v[0].map((k,j)=>[k,v[n][j]]))};return null;}
 function append_(name,row){sheet_(name).appendRow(row);}
+function appendObject_(name,obj){const s=sheet_(name),headers=s.getRange(1,1,1,s.getLastColumn()).getValues()[0].map(String);s.appendRow(headers.map(key=>Object.prototype.hasOwnProperty.call(obj,key)?obj[key]:''));}
+function normalizeRequestId_(value){const id=clean_(value,120);if(!/^[A-Za-z0-9_-]{8,120}$/.test(id))throw new Error('تعذر التحقق من الطلب؛ أعد المحاولة.');return id;}
+function hasRequestId_(stored,value){return String(stored||'').split(',').map(x=>x.trim()).includes(String(value||''));}
 function updateFields_(name,row,fields){const s=sheet_(name),h=s.getRange(1,1,1,s.getLastColumn()).getValues()[0];Object.keys(fields).forEach(k=>{const i=h.indexOf(k);if(i>=0)s.getRange(row,i+1).setValue(fields[k]);});}
 function getSettings_(){const out={};readObjects_('Settings').forEach(r=>out[String(r.key)]=String(r.value));return out;}
 function getSetting_(k){const r=find_('Settings','key',k);return r?String(r.obj.value):'';}
