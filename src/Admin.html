@@ -37,7 +37,7 @@ function login(){
     .catch(e=>$('loginMsg').textContent=e.message||String(e));
 }
 function setAdminLoginMode(steps){const two=String(steps)==='2';$('adminEmailLoginField').hidden=!two;$('loginButton').textContent=two?'إرسال رمز التحقق':'دخول';$('loginHint').textContent=two?'بعد التحقق من كلمة المرور، يُرسل رمز مؤقت إلى البريد المحدد في الإعدادات.':'سيتم الدخول بعد التحقق من كلمة مرور المدير فقط.'}
-function loadAdminLoginMode(){call('getAdminLoginMode').then(r=>setAdminLoginMode(r.steps)).catch(()=>setAdminLoginMode('2'))}
+function loadAdminLoginMode(){call('getAdminLoginMode').then(r=>setAdminLoginMode(r.steps)).catch(()=>setAdminLoginMode('1'))}
 function updateAdminLoginSettingsVisibility(){const two=$('admin_login_steps').value==='2';$('adminEmailSettingsField').hidden=!two;$('admin_email').required=two}
 function verifyAdminCode(){
   $('loginMsg').textContent='جارٍ التحقق من الرمز...';
@@ -88,7 +88,7 @@ renderProductsTable();
 renderCategoriesTable();
 renderOrdersTable();
 renderCustomersTable();
-['store_name','store_logo','hero_banner','store_description','admin_whatsapp','admin_email','exchange_rate','currency_default'].forEach(k=>$(k).value=data.settings[k]|| (k==='currency_default'?'USD':''));$('admin_login_steps').value=String(data.settings.admin_login_steps||'2');updateAdminLoginSettingsVisibility();$('allow_unlimited_stock').value=String(data.settings.allow_unlimited_stock)==='true'?'true':'false';previewSettings();
+['store_name','store_logo','hero_banner','store_description','admin_whatsapp','admin_email','exchange_rate','currency_default'].forEach(k=>$(k).value=data.settings[k]|| (k==='currency_default'?'USD':''));$('admin_login_steps').value=String(data.settings.admin_login_steps||'1');updateAdminLoginSettingsVisibility();$('allow_unlimited_stock').value=String(data.settings.allow_unlimited_stock)==='true'?'true':'false';previewSettings();
 }
 function renderOrdersTable(){
 const status=$('ordersStatusFilter').value,from=$('ordersDateFrom').value,to=$('ordersDateTo').value,query=$('ordersSearch').value.trim().toLocaleLowerCase();

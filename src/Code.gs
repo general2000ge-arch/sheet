@@ -38,7 +38,7 @@ function initDatabase() {
     store_name:'متجر النخبة', store_logo:'', hero_banner:'',
     admin_whatsapp:'963900000000', exchange_rate:'15000',
     currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة', allow_unlimited_stock:'false',
-    admin_salt:'', admin_password_hash:'', admin_email:'', admin_login_steps:'2', image_folder_id:''
+    admin_salt:'', admin_password_hash:'', admin_email:'', admin_login_steps:'1', image_folder_id:''
   };
   const existing = getSettings_();
   Object.keys(defaults).forEach(k => { if (existing[k] === undefined) setSetting_(k, defaults[k]); });
@@ -398,7 +398,7 @@ function adminLogin(password,emailHint) {
   ensureDb_();
   const salt=getSetting_('admin_salt');
   if (passwordHash_(String(password||''),salt)!==getSetting_('admin_password_hash')) throw new Error('كلمة المرور غير صحيحة.');
-  const loginSteps=String(getSetting_('admin_login_steps')||'2')==='1'?'1':'2';
+  const loginSteps=String(getSetting_('admin_login_steps')||'1')==='1'?'1':'2';
   if(loginSteps==='1'){
     const token=newToken_();
     CacheService.getScriptCache().put('admin-v2:'+token,'1',APP.sessionTtl);
@@ -428,7 +428,7 @@ function adminLogin(password,emailHint) {
 
 function getAdminLoginMode() {
   ensureDb_();
-  return {steps:String(getSetting_('admin_login_steps')||'2')==='1'?'1':'2'};
+  return {steps:String(getSetting_('admin_login_steps')||'1')==='1'?'1':'2'};
 }
 
 function verifyAdminLoginCode(challengeId,code) {
@@ -644,7 +644,7 @@ function deleteOrder(token,id) {
 
 function saveStoreSettings(token,s) {
   requireAdmin_(token);
-  const currentSteps=String(getSetting_('admin_login_steps')||'2');
+  const currentSteps=String(getSetting_('admin_login_steps')||'1');
   const loginSteps=s.admin_login_steps===undefined?currentSteps:String(s.admin_login_steps);
   if(!['1','2'].includes(loginSteps))throw new Error('اختر طريقة دخول صحيحة.');
   if(s.admin_login_steps!==undefined)s.admin_login_steps=loginSteps;
