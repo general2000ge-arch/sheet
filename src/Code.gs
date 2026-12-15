@@ -38,7 +38,7 @@ function initDatabase() {
     store_name:'متجر النخبة', store_logo:'', hero_banner:'',
     admin_whatsapp:'963900000000', exchange_rate:'15000',
     currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة', allow_unlimited_stock:'false',
-    admin_salt:'', admin_password_hash:'', image_folder_id:''
+    admin_salt:'', admin_password_hash:'', admin_email:'', image_folder_id:''
   };
   const existing = getSettings_();
   Object.keys(defaults).forEach(k => { if (existing[k] === undefined) setSetting_(k, defaults[k]); });
@@ -394,13 +394,58 @@ function deleteMyOrder(token,orderId) {
 }
 
 /* لوحة المدير */
-function adminLogin(password) {
+function adminLogin(password,emailHint) {
   ensureDb_();
   const salt=getSetting_('admin_salt');
   if (passwordHash_(String(password||''),salt)!==getSetting_('admin_password_hash')) throw new Error('كلمة المرور غير صحيحة.');
+  const configured=String(getSetting_('admin_email')||'').trim().toLowerCase();
+  let effective='';try{effective=String(Session.getEffectiveUser().getEmail()||'').trim().toLowerCase()}catch(e){}
+  const recipient=configured||effective||String(emailHint||'').trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient))throw new Error('تعذر تحديد بريد صالح لإرسال رمز الدخول. أدخل بريدك في حقل البريد أو أعد ضبطه في إعدادات المتجر.');
+  const cache=CacheService.getScriptCache(),cooldownKey='admin-otp-cooldown:'+adminOtpDigest_('email',recipient);
+  if(cache.get(cooldownKey))throw new Error('أُرسل رمز حديثًا إلى هذا البريد. انتظر دقيقة قبل طلب رمز جديد.');
+  const challengeId=newToken_(),code=String(parseInt(Utilities.getUuid().replace(/-/g,'').slice(0,8),16)%1000000).padStart(6,'0');
+  const keys=['admin:otp:'+challengeId,'admin:otp-email:'+challengeId,'admin:otp-save-email:'+challengeId,'admin:otp-attempts:'+challengeId];
+  cache.put(keys[0],adminOtpDigest_(challengeId,code),600);
+  cache.put(keys[1],recipient,600);
+  cache.put(keys[2],(!configured&&!effective)?'1':'0',600);
+  cache.put(keys[3],'0',600);
+  try {
+    MailApp.sendEmail(recipient,'رمز التحقق لدخول لوحة إدارة المتجر','رمز التحقق الخاص بك هو: '+code+'\n\nصالح لمدة 10 دقائق ويُستخدم مرة واحدة. إذا لم تطلب تسجيل الدخول، فتجاهل هذه الرسالة.');
+  } catch(e) {
+    keys.forEach(key=>cache.remove(key));
+    throw new Error('تعذر إرسال رسالة التحقق. تحقق من تفويض البريد الإلكتروني في Apps Script ثم حاول مجددًا.');
+  }
+  cache.put(cooldownKey,'1',60);
+  return {challengeId,maskedEmail:maskAdminEmail_(recipient),expiresInSeconds:600};
+}
+
+function verifyAdminLoginCode(challengeId,code) {
+  const id=String(challengeId||'').trim();
+  if(!/^[a-f0-9]{32,80}$/i.test(id))throw new Error('طلب التحقق غير صالح. ابدأ تسجيل الدخول من جديد.');
+  const cache=CacheService.getScriptCache(),key='admin:otp:'+id,attemptKey='admin:otp-attempts:'+id,expected=cache.get(key);
+  if(!expected)throw new Error('انتهت صلاحية رمز التحقق. ابدأ تسجيل الدخول من جديد.');
+  const attempts=Number(cache.get(attemptKey)||0);
+  if(attempts>=5){cache.remove(key);throw new Error('تم تجاوز عدد المحاولات. ابدأ تسجيل الدخول من جديد.');}
+  const actual=String(code||'').trim();
+  if(!/^\d{6}$/.test(actual)||adminOtpDigest_(id,actual)!==expected){cache.put(attemptKey,String(attempts+1),600);throw new Error('رمز التحقق غير صحيح.');}
+  const recipient=cache.get('admin:otp-email:'+id),saveEmail=cache.get('admin:otp-save-email:'+id)==='1';
+  if(!recipient)throw new Error('تعذر استعادة بريد التحقق. ابدأ تسجيل الدخول من جديد.');
+  ['admin:otp:'+id,'admin:otp-email:'+id,'admin:otp-save-email:'+id,attemptKey].forEach(k=>cache.remove(k));
+  if(saveEmail)setSetting_('admin_email',recipient);
   const token=newToken_();
-  CacheService.getScriptCache().put('admin:'+token,'1',APP.sessionTtl);
+  cache.put('admin-v2:'+token,'1',APP.sessionTtl);
   return {token};
+}
+
+function adminOtpDigest_(id,value) {
+  const bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(id)+'|'+String(value),Utilities.Charset.UTF_8);
+  return bytes.map(b=>(b<0?b+256:b).toString(16).padStart(2,'0')).join('');
+}
+
+function maskAdminEmail_(email) {
+  const parts=String(email||'').split('@'),local=parts[0]||'',domain=parts[1]||'';
+  return (local.length<3?local.slice(0,1):local.slice(0,2))+'***@'+domain;
 }
 
 function getAdminDashboard(token) {
@@ -588,11 +633,12 @@ function deleteOrder(token,id) {
 
 function saveStoreSettings(token,s) {
   requireAdmin_(token);
-  ['store_name','store_logo','hero_banner','admin_whatsapp','exchange_rate','store_description','currency_default','allow_unlimited_stock'].forEach(k=>{
+  if(s.admin_email!==undefined){s.admin_email=String(s.admin_email||'').trim().toLowerCase();if(s.admin_email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.admin_email))throw new Error('أدخل بريدًا إلكترونيًا صالحًا.');}
+  if (s.new_admin_password && String(s.new_admin_password).length<10) throw new Error('كلمة مرور المدير يجب ألا تقل عن 10 أحرف.');
+  ['store_name','store_logo','hero_banner','admin_whatsapp','admin_email','exchange_rate','store_description','currency_default','allow_unlimited_stock'].forEach(k=>{
     if (s[k]!==undefined) setSetting_(k,String(s[k]));
   });
   if (s.new_admin_password) {
-    if (String(s.new_admin_password).length<10) throw new Error('كلمة مرور المدير يجب ألا تقل عن 10 أحرف.');
     const salt=Utilities.getUuid();
     setSetting_('admin_salt',salt);
     setSetting_('admin_password_hash',passwordHash_(String(s.new_admin_password),salt));
@@ -638,7 +684,7 @@ function setSetting_(k,v){const r=find_('Settings','key',k);if(r)sheet_('Setting
 function passwordHash_(password,salt){let bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+'|'+String(password),Utilities.Charset.UTF_8);for(let i=1;i<APP.passwordRounds;i++)bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes.concat(Utilities.newBlob(String(salt)+i).getBytes()));return bytes.map(b=>(b<0?b+256:b).toString(16).padStart(2,'0')).join('');}
 function newToken_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
 function requireCustomer_(t){const p=CacheService.getScriptCache().get('customer:'+String(t||''));if(!p)throw new Error('انتهت الجلسة؛ سجل الدخول مجدداً.');return p;}
-function requireAdmin_(t){if(CacheService.getScriptCache().get('admin:'+String(t||''))!=='1')throw new Error('انتهت جلسة المدير؛ سجل الدخول مجدداً.');}
+function requireAdmin_(t){if(CacheService.getScriptCache().get('admin-v2:'+String(t||''))!=='1')throw new Error('انتهت جلسة المدير؛ سجل الدخول مجدداً.');}
 function publicCustomer_(c){return {phone:String(c.phone),name:String(c.name),address:String(c.address||''),favorites:split_(c.favorites)};}
 function clean_(v,n){return String(v==null?'':v).trim().replace(/[<>]/g,'').slice(0,n);}
 function num_(v){const n=Number(v);return Number.isFinite(n)?n:0;}
@@ -716,7 +762,8 @@ function testAdminDataRead() {
   Logger.log('أعمدة التصنيفات: ' +
     Object.keys(categories[0] || {}).join(' | '));
 }
-function testDashboardData() {
+function testDashboardData(token) {
+  requireAdmin_(token);
   const result = {
     products: readObjects_('Products'),
     categories: readObjects_('Categories'),
