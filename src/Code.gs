@@ -141,8 +141,9 @@ function loginCustomer(payload) {
   ensureDb_();
   const phone=clean_(payload.phone,25), password=String(payload.password||'');
   const r=find_('Customers','phone',phone);
-  if (!r || passwordHash_(password,String(r.obj.salt))!==String(r.obj.password_hash))
-    throw new Error('رقم الهاتف أو كلمة المرور غير صحيحة.');
+  if (!r) throw new Error('رقم الهاتف غير مسجل. تحقق من الرقم أو أنشئ حساباً جديداً.');
+  if (passwordHash_(password,String(r.obj.salt))!==String(r.obj.password_hash))
+    throw new Error('كلمة المرور خاطئة. حاول مجدداً.');
   const token=newToken_();
   CacheService.getScriptCache().put('customer:'+token,phone,APP.sessionTtl);
   return {token, customer:publicCustomer_(r.obj)};
