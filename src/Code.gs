@@ -255,6 +255,9 @@ function getMyOrders(token) {
   }).reverse();
 }
 
+// اسم قديم تستخدمه بعض نسخ الواجهة المنشورة لعرض طلبات الزبون.
+function getAdminOrders(token) { return getMyOrders(token); }
+
 function updateMyOrder(token,orderId,payload) {
   const phone=requireCustomer_(token),id=clean_(orderId,100);payload=payload||{};
   const lock=LockService.getScriptLock();lock.waitLock(20000);
