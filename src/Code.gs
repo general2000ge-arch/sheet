@@ -297,7 +297,44 @@ function updateMyOrder(token,orderId,payload) {
     const allIds=new Set(Object.keys(oldQty).concat(Object.keys(requested)));
     allIds.forEach(key=>{const p=find_('Products','id',key);if(p)updateFields_('Products',p.row,{stock:num_(p.obj.stock)+(oldQty[key]||0)-(requested[key]||0),updated_at:new Date()});});
     const currency=String(order.obj.currency||'USD'),rate=num_(getSetting_('exchange_rate'))||15000,total=currency==='SYP'?subtotal*rate:subtotal;
+    const oldNames={};oldItems.forEach(x=>oldNames[String(x.id)]=String(x.name||x.id));
+    const changes=[...allIds].map(key=>{
+      const product=products.find(x=>String(x.id)===key),name=product?String(product.name):(oldNames[key]||key);
+      return name+': قبل '+(oldQty[key]||0)+'، بعد '+(requested[key]||0);
+    });
+    const message=[
+      'تحديث على طلب — '+(getSetting_('store_name')||'متجر النخبة'),
+      'رقم الفاتورة / الطلب: '+id,
+      'الزبون: '+String(order.obj.customer_name||''),
+      'الهاتف: '+phone,
+      'عنوان التوصيل السابق: '+String(order.obj.address||''),
+      'عنوان التوصيل بعد التعديل: '+address,
+      '',
+      'التعديلات على الكميات:',
+      ...changes,
+      '',
+      'الإجمالي السابق: '+formatOrderAmount_(num_(order.obj.total),currency,1),
+      'الإجمالي الجديد: '+formatOrderAmount_(total,currency,1),
+      'الحالة: جديد'
+    ].join('\n');
     updateFields_('Orders',order.row,{address,items_json:JSON.stringify(checked),items_summary:checked.map(x=>x.name+' × '+x.qty).join(' | '),subtotal,total,updated_at:new Date()});
+    return {ok:true,order_id:id,whatsapp:getSetting_('admin_whatsapp'),message};
+  } finally {lock.releaseLock();}
+}
+
+function deleteMyOrder(token,orderId) {
+  const phone=requireCustomer_(token),id=clean_(orderId,100);
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    const order=find_('Orders','order_id',id);
+    if(!order||!orderBelongsToPhone_(order.obj,phone))throw new Error('الطلب غير موجود في حسابك.');
+    if(String(order.obj.status||'جديد')!=='جديد')throw new Error('لا يمكن حذف الطلب بعد بدء تجهيزه أو تسليمه.');
+    let items=[];try{items=JSON.parse(order.obj.items_json||'[]');}catch(e){throw new Error('تعذر قراءة تفاصيل الطلب.');}
+    items.forEach(item=>{
+      const product=find_('Products','id',String(item.id));
+      if(product)updateFields_('Products',product.row,{stock:num_(product.obj.stock)+Math.max(0,Math.floor(num_(item.qty))),updated_at:new Date()});
+    });
+    sheet_('Orders').deleteRow(order.row);
     return {ok:true,order_id:id};
   } finally {lock.releaseLock();}
 }
