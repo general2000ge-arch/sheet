@@ -4,7 +4,7 @@ const APP = {
   sheets: {
     Categories: ['id','name','image','active','created_at','updated_at'],
     Products: ['id','name','category','description','price','offer_price','is_offer','stock','images','active','created_at','updated_at'],
-    Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at'],
+    Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at','debt','debt_currency'],
     Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note','request_id'],
     Settings: ['key','value']
   },
@@ -123,6 +123,8 @@ function createInvoicePdf(payload) {
 
 function registerCustomer(payload) {
   ensureDb_();
+  ensureColumn_('Customers','debt');
+  ensureColumn_('Customers','debt_currency');
   const phone=clean_(payload.phone,25), name=clean_(payload.name,100);
   const password=String(payload.password||''), address=clean_(payload.address,350);
   if (!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
@@ -132,7 +134,7 @@ function registerCustomer(payload) {
   try {
     if (find_('Customers','phone',phone)) throw new Error('رقم الهاتف مسجل مسبقاً.');
     const salt=Utilities.getUuid(), now=new Date();
-    append_('Customers',[phone,name,passwordHash_(password,salt),salt,address,'',now,now]);
+    appendObject_('Customers',{phone,name,password_hash:passwordHash_(password,salt),salt,address,favorites:'',created_at:now,updated_at:now,debt:0,debt_currency:'USD'});
   } finally { lock.releaseLock(); }
   return loginCustomer({phone,password});
 }
@@ -374,11 +376,16 @@ function adminLogin(password) {
 
 function getAdminDashboard(token) {
   requireAdmin_(token);
+  ensureDb_();
+  ensureColumn_('Customers','debt');
+  ensureColumn_('Customers','debt_currency');
 
   const customers = readObjects_('Customers').map(c => ({
     phone: c.phone,
     name: c.name,
     address: c.address,
+    debt: num_(c.debt),
+    debt_currency: String(c.debt_currency||'USD'),
     created_at: c.created_at
   }));
 
@@ -486,12 +493,17 @@ function deleteCategory(token,id) {
 }
 function saveCustomerByAdmin(token,c) {
   requireAdmin_(token);
+  ensureDb_();
+  ensureColumn_('Customers','debt');
+  ensureColumn_('Customers','debt_currency');
   const phone=clean_(c.phone,25), name=clean_(c.name,100), address=clean_(c.address,350);
   if(!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
   if(name.length<2) throw new Error('اسم الزبون مطلوب.');
   const r=find_('Customers','phone',phone);
   if(r) {
     const fields={name,address,updated_at:new Date()};
+    if(c.debt!==undefined)fields.debt=Math.max(0,num_(c.debt));
+    if(c.debt_currency!==undefined)fields.debt_currency=c.debt_currency==='SYP'?'SYP':'USD';
     if(c.password) {
       if(String(c.password).length<8) throw new Error('كلمة المرور يجب ألا تقل عن 8 أحرف.');
       const salt=Utilities.getUuid(); fields.salt=salt; fields.password_hash=passwordHash_(String(c.password),salt);
@@ -500,7 +512,7 @@ function saveCustomerByAdmin(token,c) {
   } else {
     if(String(c.password||'').length<8) throw new Error('كلمة مرور الزبون مطلوبة (8 أحرف على الأقل).');
     const salt=Utilities.getUuid();
-    append_('Customers',[phone,name,passwordHash_(String(c.password),salt),salt,address,'',new Date(),new Date()]);
+    appendObject_('Customers',{phone,name,password_hash:passwordHash_(String(c.password),salt),salt,address,favorites:'',created_at:new Date(),updated_at:new Date(),debt:Math.max(0,num_(c.debt)),debt_currency:c.debt_currency==='SYP'?'SYP':'USD'});
   }
   return {ok:true};
 }
