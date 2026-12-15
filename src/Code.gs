@@ -122,6 +122,34 @@ function createInvoicePdf(payload) {
   return {fileName, base64:Utilities.base64Encode(pdf.getBytes())};
 }
 
+function pdfResult_(html,title,fileName) {
+  const name=String(fileName||'report.pdf').replace(/[\\/:*?"<>|]/g,'-').slice(0,140);
+  const pdf=HtmlService.createHtmlOutput(String(html||'')).setTitle(String(title||'PDF')).getAs(MimeType.PDF).setName(name);
+  return {fileName:name,base64:Utilities.base64Encode(pdf.getBytes())};
+}
+
+function createAdminReportPdf(token,html,fileName) {
+  requireAdmin_(token);
+  const content=String(html||'');
+  if(content.length<100||content.length>1500000)throw new Error('حجم تقرير PDF غير مناسب. قلّص نتائج البحث ثم حاول مجدداً.');
+  const safeName=String(fileName||'admin-report.pdf').replace(/[\\/:*?"<>|]/g,'-').slice(0,140);
+  return pdfResult_(content,'تقرير المتجر',safeName);
+}
+
+function createMyOrderPdf(token,orderId) {
+  const phone=requireCustomer_(token),id=clean_(orderId,100),order=find_('Orders','order_id',id);
+  if(!order||!orderBelongsToPhone_(order.obj,phone))throw new Error('الطلب غير موجود في حسابك.');
+  let items=[];try{items=JSON.parse(order.obj.items_json||'[]')}catch(e){throw new Error('تعذر قراءة تفاصيل الطلب.');}
+  const products=readObjects_('Products'),currency=String(order.obj.currency||'USD').toUpperCase(),rate=num_(getSetting_('exchange_rate'))||15000,factor=currency==='SYP'?rate:1;
+  const esc=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const imageUrl=value=>{const url=String(value||'').trim();if(!/^https:\/\/(drive\.google\.com|lh3\.googleusercontent\.com)\//i.test(url))return '';const match=url.match(/[?&]id=([A-Za-z0-9_-]+)/)||url.match(/\/d\/([A-Za-z0-9_-]+)/);return match?'https://drive.google.com/thumbnail?id='+encodeURIComponent(match[1])+'&sz=w240':'';};
+  const amount=value=>num_(value).toLocaleString('en-US',{maximumFractionDigits:2});
+  const rows=items.map(item=>{const product=products.find(p=>String(p.id)===String(item.id));const price=num_(item.unit_price||item.price)||(product?(bool_(product.is_offer)&&num_(product.offer_price)>0?num_(product.offer_price):num_(product.price)):0),qty=Math.max(1,Math.min(999,Math.floor(num_(item.qty)||1))),line=num_(item.line_total)||price*qty,img=product?imageUrl(split_(product.images)[0]):'',image=img?'<img class="product-image" src="'+esc(img)+'" alt="'+esc(item.name||'صورة المنتج')+'">':'<span class="image-fallback">—</span>';return '<tr><td class="image-cell">'+image+'</td><td><strong>'+esc(item.name||item.id)+'</strong><small>رقم المنتج: '+esc(item.id||'')+'</small></td><td class="number">'+qty+'</td><td class="number">'+amount(price*factor)+' '+esc(currency)+'</td><td class="number total-cell">'+amount(line*factor)+' '+esc(currency)+'</td></tr>';}).join('');
+  const store=esc(getSetting_('store_name')||'متجر النخبة'),total=amount(order.obj.total)+' '+esc(currency),date=order.obj.date instanceof Date?Utilities.formatDate(order.obj.date,Session.getScriptTimeZone(),'yyyy-MM-dd HH:mm'):esc(order.obj.date||''),customerName=esc(order.obj.customer_name||''),address=esc(order.obj.address||''),status=esc(order.obj.status||'جديد');
+  const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;color:#172033;font-family:Arial,Tahoma,sans-serif;font-size:12px}.page{max-width:900px;margin:0 auto}.head{display:flex;justify-content:space-between;align-items:center;background:#1e3a8a;color:#fff;padding:22px 26px;border-bottom:5px solid #d97706}.head h1{font-size:23px;margin:4px 0}.head small{color:#fde68a}.content{padding:22px 26px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:5px 18px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:12px}.meta p{margin:4px 0;line-height:1.6}table{width:100%;border-collapse:collapse;margin:18px 0}thead{display:table-header-group;background:#f1f5f9}th,td{padding:9px;border:1px solid #dbe3ef;text-align:right;vertical-align:middle}tr{break-inside:avoid}.image-cell{width:65px}.product-image,.image-fallback{display:block;width:50px;height:50px;border-radius:7px;object-fit:contain;background:#f1f5f9}.image-fallback{display:grid;place-items:center;color:#64748b}.number{text-align:center;white-space:nowrap}.total-cell{font-weight:bold;color:#1e3a8a}td strong{display:block}td small{display:block;color:#64748b;font-size:10px;margin-top:4px}.grand-total{margin-right:auto;min-width:250px;display:flex;justify-content:space-between;gap:15px;padding:14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;font-size:14px}.grand-total strong{color:#1e3a8a;font-size:18px}@page{size:A4;margin:12mm}</style></head><body><main class="page"><header class="head"><div><small>فاتورة الطلب</small><h1>'+store+'</h1></div><div><strong>رقم الطلب: '+esc(id)+'</strong><br>'+date+'</div></header><section class="content"><div class="meta"><p><b>اسم الزبون:</b> '+customerName+'</p><p><b>رقم الهاتف:</b> '+esc(order.obj.customer_phone||phone)+'</p><p><b>عنوان التوصيل:</b> '+address+'</p><p><b>حالة الطلب:</b> '+status+'</p></div><table><thead><tr><th>الصورة</th><th>المنتج</th><th>الكمية</th><th>سعر الوحدة</th><th>إجمالي الصنف</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" style="text-align:center">لا توجد تفاصيل متاحة.</td></tr>')+'</tbody></table><div class="grand-total"><span>الإجمالي الكلي</span><strong>'+total+'</strong></div></section></main></body></html>';
+  return pdfResult_(html,'طلب '+id,'order-'+id+'.pdf');
+}
+
 function registerCustomer(payload) {
   ensureDb_();
   ensureColumn_('Customers','debt');
