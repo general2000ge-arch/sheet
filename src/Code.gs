@@ -4,7 +4,7 @@ const APP = {
   sheets: {
     Categories: ['id','name','image','active','created_at','updated_at'],
     Products: ['id','name','category','description','price','offer_price','is_offer','stock','images','active','created_at','updated_at'],
-    Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at'],
+    Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at','gps_location'],
     Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note'],
     Settings: ['key','value']
   },
@@ -132,7 +132,7 @@ function registerCustomer(payload) {
   try {
     if (find_('Customers','phone',phone)) throw new Error('رقم الهاتف مسجل مسبقاً.');
     const salt=Utilities.getUuid(), now=new Date();
-    append_('Customers',[phone,name,passwordHash_(password,salt),salt,address,'',now,now]);
+    append_('Customers',[phone,name,passwordHash_(password,salt),salt,address,'',now,now,'']);
   } finally { lock.releaseLock(); }
   return loginCustomer({phone,password});
 }
@@ -163,6 +163,17 @@ function updateMyAccount(token, payload) {
   if (name.length<2) throw new Error('الاسم مطلوب.');
   updateFields_('Customers',r.row,{name,address,updated_at:new Date()});
   return {ok:true};
+}
+
+function saveMyLocation(token,coords) {
+  const phone=requireCustomer_(token), r=find_('Customers','phone',phone);
+  if (!r) throw new Error('الحساب غير موجود.');
+  const latitude=Number(coords && coords.latitude), longitude=Number(coords && coords.longitude);
+  if (!Number.isFinite(latitude)||!Number.isFinite(longitude)||latitude < -90||latitude > 90||longitude < -180||longitude > 180) throw new Error('إحداثيات الموقع غير صالحة.');
+  const location=latitude.toFixed(6)+','+longitude.toFixed(6);
+  ensureColumn_('Customers','gps_location');
+  updateFields_('Customers',r.row,{gps_location:location,updated_at:new Date()});
+  return {gps_location:location};
 }
 
 function toggleFavorite(token, productId) {
@@ -205,13 +216,32 @@ function createOrder(token, payload) {
     const orderId='EL-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,6).toUpperCase();
     const rate=num_(getSetting_('exchange_rate'))||15000;
     const total=currency==='SYP'?subtotal*rate:subtotal;
-    const messageTotal=total.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
+    const formatAmount=amount=>(currency==='SYP'?amount*rate:amount).toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
+    const messageTotal=formatAmount(subtotal);
     const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
     append_('Orders',[orderId,new Date(),phone,String(customer.obj.name),address,JSON.stringify(details),summary.join(' | '),subtotal,total,currency,'جديد','']);
+    const gpsLocation=String(customer.obj.gps_location||'').trim();
+    const mapsUrl=gpsLocation?'https://www.google.com/maps?q='+encodeURIComponent(gpsLocation):'';
+    const itemLines=checked.map((item,index)=>[
+      (index+1)+'. '+item.name,
+      '   الكمية: '+item.qty,
+      '   سعر الوحدة: '+formatAmount(item.price),
+      '   إجمالي الصنف: '+formatAmount(item.price*item.qty)
+    ].join('\n'));
     const waMessage=[
-      'طلب جديد من متجر النخبة','رقم الطلب: '+orderId,
-      ...details.map(x=>x.name+' × '+x.qty+' — '+x.line_total.toFixed(2)+' USD'),
-      'الإجمالي: '+messageTotal,'الزبون: '+customer.obj.name,'الهاتف: '+phone,'العنوان: '+address
+      'طلب جديد — '+(getSetting_('store_name')||'متجر النخبة'),
+      'رقم الطلب: '+orderId,
+      '',
+      'بيانات الزبون',
+      'الاسم: '+String(customer.obj.name),
+      'رقم الهاتف: '+phone,
+      'عنوان التوصيل: '+address,
+      'موقع GPS: '+(mapsUrl||'لم يحدد الزبون موقعاً'),
+      '',
+      'تفاصيل المنتجات',
+      ...itemLines,
+      '',
+      'المجموع العام: '+messageTotal
     ].join('\n');
     return {ok:true,order_id:orderId,total,currency,whatsapp:getSetting_('admin_whatsapp'),message:waMessage};
   } finally { lock.releaseLock(); }
@@ -246,6 +276,23 @@ function getAdminDashboard(token) {
   };
 
   return cleanForClient_(result);
+}
+
+function getAdminOrders(token) {
+  requireAdmin_(token);
+  const rows=readObjects_('Orders').map(o=>({
+    order_id:String(o.order_id||o.orderId||o.id||''),
+    customer_name:String(o.customer_name||o.name||''),
+    customer_phone:String(o.customer_phone||o.phone||''),
+    address:String(o.address||''),
+    admin_note:String(o.admin_note||''),
+    total:o.total!==undefined&&o.total!==''?o.total:(o.subtotal||0),
+    currency:String(o.currency||'USD'),
+    status:String(o.status||'جديد'),
+    date:o.date||''
+  }));
+  rows.sort((a,b)=>new Date(b.date||0).getTime()-new Date(a.date||0).getTime());
+  return cleanForClient_(rows);
 }
 
 function cleanForClient_(value) {
@@ -355,7 +402,7 @@ function saveCustomerByAdmin(token,c) {
   } else {
     if(String(c.password||'').length<8) throw new Error('كلمة مرور الزبون مطلوبة (8 أحرف على الأقل).');
     const salt=Utilities.getUuid();
-    append_('Customers',[phone,name,passwordHash_(String(c.password),salt),salt,address,'',new Date(),new Date()]);
+    append_('Customers',[phone,name,passwordHash_(String(c.password),salt),salt,address,'',new Date(),new Date(),'']);
   }
   return {ok:true};
 }
@@ -437,6 +484,7 @@ function uploadProductImage(token,dataUrl,mime,name) {
 function getDB_(){return SpreadsheetApp.openById(DB_ID);}
 function ensureDb_(){const ss=getDB_();if(!ss.getSheetByName('Products'))initDatabase();}
 function sheet_(name){const s=getDB_().getSheetByName(name);if(!s)throw new Error('قاعدة البيانات غير مهيأة. شغّل initDatabase.');return s;}
+function ensureColumn_(name,column){const s=sheet_(name),last=Math.max(s.getLastColumn(),1),headers=s.getRange(1,1,1,last).getValues()[0].map(String);if(!headers.includes(column))s.getRange(1,last+1).setValue(column);}
 function readObjects_(name){const s=sheet_(name),v=s.getDataRange().getValues();if(v.length<2)return [];const h=v[0].map(String);return v.slice(1).filter(r=>r.some(x=>x!==''&&x!==null)).map(r=>{const o={};h.forEach((k,i)=>o[k]=r[i]);return o;});}
 function find_(name,key,value){const s=sheet_(name),v=s.getDataRange().getValues();if(!v.length)return null;const i=v[0].indexOf(key);if(i<0)return null;for(let n=1;n<v.length;n++)if(String(v[n][i])===String(value))return {row:n+1,obj:Object.fromEntries(v[0].map((k,j)=>[k,v[n][j]]))};return null;}
 function append_(name,row){sheet_(name).appendRow(row);}
@@ -448,7 +496,7 @@ function passwordHash_(password,salt){let bytes=Utilities.computeDigest(Utilitie
 function newToken_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
 function requireCustomer_(t){const p=CacheService.getScriptCache().get('customer:'+String(t||''));if(!p)throw new Error('انتهت الجلسة؛ سجل الدخول مجدداً.');return p;}
 function requireAdmin_(t){if(CacheService.getScriptCache().get('admin:'+String(t||''))!=='1')throw new Error('انتهت جلسة المدير؛ سجل الدخول مجدداً.');}
-function publicCustomer_(c){return {phone:String(c.phone),name:String(c.name),address:String(c.address||''),favorites:split_(c.favorites)};}
+function publicCustomer_(c){return {phone:String(c.phone),name:String(c.name),address:String(c.address||''),gps_location:String(c.gps_location||''),favorites:split_(c.favorites)};}
 function clean_(v,n){return String(v==null?'':v).trim().replace(/[<>]/g,'').slice(0,n);}
 function num_(v){const n=Number(v);return Number.isFinite(n)?n:0;}
 function bool_(v){return v===true||String(v).toLowerCase()==='true'||String(v)==='1';}
