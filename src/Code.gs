@@ -177,11 +177,15 @@ function toggleFavorite(token, productId) {
 
 function createOrder(token, payload) {
   payload=payload||{};
-  const phone=requireCustomer_(token);
+  const signedIn=!!token;
+  const phone=signedIn?requireCustomer_(token):clean_(payload.customer_phone,25);
+  const customerName=signedIn?'':clean_(payload.customer_name,100);
+  if(!signedIn&&(!/^0\d{9}$/.test(phone)||customerName.length<2))throw new Error('للشراء كضيف أدخل الاسم ورقم هاتف صحيحًا من 10 أرقام يبدأ بـ 0.');
   const lock=LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    const customer=find_('Customers','phone',phone);
-    if (!customer) throw new Error('الحساب غير موجود.');
+    const customer=signedIn?find_('Customers','phone',phone):null;
+    if (signedIn&&!customer) throw new Error('الحساب غير موجود.');
+    const orderCustomerName=signedIn?String(customer.obj.name):customerName;
     ensureColumn_('Orders','request_id');
     const requestId=normalizeRequestId_(payload.request_id);
     const previous=readObjects_('Orders').find(o=>hasRequestId_(o.request_id,requestId));
@@ -189,7 +193,7 @@ function createOrder(token, payload) {
       if (String(previous.customer_phone)!==phone) throw new Error('رقم محاولة الطلب غير صالح.');
       return {ok:true,duplicate:true,order_id:String(previous.order_id),total:num_(previous.total),currency:String(previous.currency||'USD'),whatsapp:getSetting_('admin_whatsapp'),message:'تم تسجيل هذا الطلب مسبقاً.'};
     }
-    const address=clean_(payload.address||customer.obj.address,350);
+    const address=clean_(payload.address||(customer?customer.obj.address:''),350);
     if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
     const currency=payload.currency==='SYP'?'SYP':'USD';
     if (!Array.isArray(payload.items)||!payload.items.length) throw new Error('السلة فارغة.');
@@ -214,7 +218,7 @@ function createOrder(token, payload) {
     const rate=num_(getSetting_('exchange_rate'))||15000;
     const total=currency==='SYP'?subtotal*rate:subtotal;
     const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
-    appendObject_('Orders',{order_id:orderId,date:new Date(),customer_phone:phone,customer_name:String(customer.obj.name),address,items_json:JSON.stringify(details),items_summary:summary.join(' | '),subtotal,total,currency,status:'جديد',admin_note:'',request_id:requestId});
+    appendObject_('Orders',{order_id:orderId,date:new Date(),customer_phone:phone,customer_name:orderCustomerName,address,items_json:JSON.stringify(details),items_summary:summary.join(' | '),subtotal,total,currency,status:'جديد',admin_note:'',request_id:requestId});
     const storeName=getSetting_('store_name')||'متجر النخبة';
     const waMessage=[
       'طلب جديد — '+storeName,
@@ -222,7 +226,7 @@ function createOrder(token, payload) {
       'التاريخ: '+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd HH:mm'),
       '',
       'بيانات الزبون:',
-      'الاسم: '+String(customer.obj.name),
+      'الاسم: '+orderCustomerName,
       'رقم الهاتف: '+phone,
       'عنوان التوصيل: '+address,
       '',
