@@ -38,7 +38,7 @@ function initDatabase() {
     store_name:'متجر النخبة', store_logo:'', hero_banner:'',
     admin_whatsapp:'963900000000', exchange_rate:'15000',
     currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة', allow_unlimited_stock:'false',
-    admin_salt:'', admin_password_hash:'', admin_email:'', image_folder_id:''
+    admin_salt:'', admin_password_hash:'', admin_email:'', admin_login_steps:'2', image_folder_id:''
   };
   const existing = getSettings_();
   Object.keys(defaults).forEach(k => { if (existing[k] === undefined) setSetting_(k, defaults[k]); });
@@ -398,6 +398,12 @@ function adminLogin(password,emailHint) {
   ensureDb_();
   const salt=getSetting_('admin_salt');
   if (passwordHash_(String(password||''),salt)!==getSetting_('admin_password_hash')) throw new Error('كلمة المرور غير صحيحة.');
+  const loginSteps=String(getSetting_('admin_login_steps')||'2')==='1'?'1':'2';
+  if(loginSteps==='1'){
+    const token=newToken_();
+    CacheService.getScriptCache().put('admin-v2:'+token,'1',APP.sessionTtl);
+    return {token,steps:'1'};
+  }
   const configured=String(getSetting_('admin_email')||'').trim().toLowerCase();
   let effective='';try{effective=String(Session.getEffectiveUser().getEmail()||'').trim().toLowerCase()}catch(e){}
   const recipient=configured||effective||String(emailHint||'').trim().toLowerCase();
@@ -417,7 +423,12 @@ function adminLogin(password,emailHint) {
     throw new Error('تعذر إرسال رسالة التحقق. تحقق من تفويض البريد الإلكتروني في Apps Script ثم حاول مجددًا.');
   }
   cache.put(cooldownKey,'1',60);
-  return {challengeId,maskedEmail:maskAdminEmail_(recipient),expiresInSeconds:600};
+  return {challengeId,maskedEmail:maskAdminEmail_(recipient),expiresInSeconds:600,steps:'2'};
+}
+
+function getAdminLoginMode() {
+  ensureDb_();
+  return {steps:String(getSetting_('admin_login_steps')||'2')==='1'?'1':'2'};
 }
 
 function verifyAdminLoginCode(challengeId,code) {
@@ -633,9 +644,15 @@ function deleteOrder(token,id) {
 
 function saveStoreSettings(token,s) {
   requireAdmin_(token);
+  const currentSteps=String(getSetting_('admin_login_steps')||'2');
+  const loginSteps=s.admin_login_steps===undefined?currentSteps:String(s.admin_login_steps);
+  if(!['1','2'].includes(loginSteps))throw new Error('اختر طريقة دخول صحيحة.');
+  if(s.admin_login_steps!==undefined)s.admin_login_steps=loginSteps;
   if(s.admin_email!==undefined){s.admin_email=String(s.admin_email||'').trim().toLowerCase();if(s.admin_email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.admin_email))throw new Error('أدخل بريدًا إلكترونيًا صالحًا.');}
+  const emailForTwoStep=String(s.admin_email!==undefined?s.admin_email:getSetting_('admin_email')||'').trim().toLowerCase();
+  if(loginSteps==='2'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailForTwoStep))throw new Error('للدخول بخطوتين أدخل بريدًا إلكترونيًا صالحًا في الإعدادات.');
   if (s.new_admin_password && String(s.new_admin_password).length<10) throw new Error('كلمة مرور المدير يجب ألا تقل عن 10 أحرف.');
-  ['store_name','store_logo','hero_banner','admin_whatsapp','admin_email','exchange_rate','store_description','currency_default','allow_unlimited_stock'].forEach(k=>{
+  ['store_name','store_logo','hero_banner','admin_whatsapp','admin_email','admin_login_steps','exchange_rate','store_description','currency_default','allow_unlimited_stock'].forEach(k=>{
     if (s[k]!==undefined) setSetting_(k,String(s[k]));
   });
   if (s.new_admin_password) {
