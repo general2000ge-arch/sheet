@@ -5,7 +5,7 @@ const APP = {
     Categories: ['id','name','image','active','created_at','updated_at'],
     Products: ['id','name','category','description','price','offer_price','is_offer','stock','images','active','created_at','updated_at'],
     Customers: ['phone','name','password_hash','salt','address','favorites','created_at','updated_at'],
-    Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note','request_id'],
+    Orders: ['order_id','date','customer_phone','customer_name','address','items_json','items_summary','subtotal','total','currency','status','admin_note'],
     Settings: ['key','value']
   },
   imageFolder: 'Store_Images_Assets',
@@ -113,9 +113,9 @@ function createInvoicePdf(payload) {
   const date = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
   const html = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>' +
     '*{box-sizing:border-box}body{margin:0;background:#fff;color:#172033;font-family:Arial,Tahoma,sans-serif}.invoice{max-width:900px;margin:0 auto;background:#fff}.invoice-header{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:28px 30px;background:#1e3a8a;color:#fff;border-bottom:5px solid #d97706}.eyebrow{font-size:12px;color:#fde68a;margin-bottom:8px}.invoice-header h1{font-size:26px;margin:0 0 7px}.invoice-header p{margin:0;color:#dbeafe;font-size:14px}.datebox{text-align:left;background:#ffffff18;border:1px solid #ffffff35;padding:12px 16px;border-radius:12px;min-width:145px}.datebox small{display:block;color:#bfdbfe;margin-bottom:6px}.content{padding:24px 30px}.intro{margin:0 0 16px;color:#64748b;font-size:14px}table{width:100%;border-collapse:collapse;border:1px solid #e2e8f0}thead{background:#f1f5f9}th{font-size:13px;color:#475569}td,th{padding:11px 9px;text-align:right;border-bottom:1px solid #e2e8f0}tbody tr{break-inside:avoid}.image-cell{width:78px}.product-image{display:block;width:60px;height:60px;border-radius:9px;object-fit:cover;background:#f1f5f9}.image-fallback{display:grid;width:60px;height:60px;border-radius:9px;background:#f1f5f9;color:#94a3b8;place-items:center}td strong{display:block;font-size:14px}td small{display:block;margin-top:5px;color:#64748b;font-size:12px}.number{text-align:center;white-space:nowrap}.total-cell{font-weight:bold;color:#1e3a8a}.summary{display:flex;justify-content:flex-end;margin-top:18px}.grand-total{min-width:260px;padding:15px 18px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:11px;display:flex;justify-content:space-between;gap:18px}.grand-total strong{font-size:19px;color:#1e3a8a}.note{margin:18px 0 0;color:#64748b;font-size:12px;line-height:1.8}@page{size:A4;margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}' +
-    '</style></head><body><main class="invoice"><header class="invoice-header"><div><div class="eyebrow">متجر إلكتروني</div><h1>' + storeName + '</h1><p>فاتورة الطلب</p></div><div class="datebox"><small>تاريخ الإصدار</small><strong>' + date + '</strong></div></header><section class="content"><p class="intro">تفاصيل المنتجات والكميات والأسعار</p><table><thead><tr><th>الصورة</th><th>المنتج</th><th class="number">الكمية</th><th class="number">سعر الوحدة</th><th class="number">الإجمالي</th></tr></thead><tbody>' +
+    '</style></head><body><main class="invoice"><header class="invoice-header"><div><div class="eyebrow">متجر إلكتروني</div><h1>' + storeName + '</h1><p>فاتورة مبدئية</p></div><div class="datebox"><small>تاريخ الإصدار</small><strong>' + date + '</strong></div></header><section class="content"><p class="intro">تفاصيل المنتجات والكميات والأسعار</p><table><thead><tr><th>الصورة</th><th>المنتج</th><th class="number">الكمية</th><th class="number">سعر الوحدة</th><th class="number">الإجمالي</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="5" style="text-align:center;padding:24px">لا توجد منتجات في السلة.</td></tr>') +
-    '</tbody></table><div class="summary"><div class="grand-total"><span>الإجمالي الكلي</span><strong>' + totalText + '</strong></div></div><p class="note">تم تسجيل هذا الطلب في المتجر. نشكركم لاختياركم ' + storeName + '.</p></section></main></body></html>';
+    '</tbody></table><div class="summary"><div class="grand-total"><span>الإجمالي الكلي</span><strong>' + totalText + '</strong></div></div><p class="note">هذه فاتورة مبدئية قبل تأكيد الطلب. نشكركم لاختياركم ' + storeName + '.</p></section></main></body></html>';
   const fileName = 'invoice-' + date + '.pdf';
   const pdf = HtmlService.createHtmlOutput(html).setTitle('فاتورة ' + storeName).getAs(MimeType.PDF).setName(fileName);
   return {fileName, base64:Utilities.base64Encode(pdf.getBytes())};
@@ -176,180 +176,45 @@ function toggleFavorite(token, productId) {
 }
 
 function createOrder(token, payload) {
-  payload=payload||{};
-  const phone=requireCustomer_(token), lock=LockService.getScriptLock();
-  lock.waitLock(20000);
+  const phone=requireCustomer_(token);
+  const lock=LockService.getScriptLock(); lock.waitLock(20000);
   try {
     const customer=find_('Customers','phone',phone);
     if (!customer) throw new Error('الحساب غير موجود.');
-    ensureColumn_('Orders','request_id');
-    const requestId=normalizeRequestId_(payload.request_id);
-    const previous=readObjects_('Orders').find(o=>hasRequestId_(o.request_id,requestId));
-    if (previous) {
-      if (String(previous.customer_phone)!==phone) throw new Error('رقم الطلب المكرر غير صالح.');
-      return orderResponseFromRow_(previous,customer.obj,true,false);
-    }
-    const address=clean_((payload&&payload.address)||customer.obj.address,350);
+    const address=clean_(payload.address||customer.obj.address,350);
     if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
     const currency=payload.currency==='SYP'?'SYP':'USD';
-    const cartItems=normalizeOrderItems_(payload.items), products=readObjects_('Products');
-    const checked=cartItems.map(item=>{
-      const p=products.find(x=>String(x.id)===item.id&&bool_(x.active));
+    if (!Array.isArray(payload.items)||!payload.items.length) throw new Error('السلة فارغة.');
+    const all=readObjects_('Products'), checked=[], summary=[];
+    let subtotal=0;
+    payload.items.forEach(item=>{
+      const id=clean_(item.id,100), qty=Math.floor(num_(item.qty));
+      if (qty<1||qty>999) throw new Error('كمية غير صحيحة.');
+      const p=all.find(x=>String(x.id)===id&&bool_(x.active));
       if (!p) throw new Error('أحد المنتجات لم يعد متاحاً.');
-      if (num_(p.stock)<item.qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
+      if (num_(p.stock)<qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
       const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
-      return {id:item.id,qty:item.qty,price,name:String(p.name)};
+      checked.push({id,qty,price,name:String(p.name)});
+      subtotal+=price*qty;
+      summary.push(String(p.name)+' × '+qty);
     });
-    const subtotal=checked.reduce((sum,item)=>sum+item.price*item.qty,0);
-    checked.forEach(item=>{
-      const p=find_('Products','id',item.id);
-      updateFields_('Products',p.row,{stock:num_(p.obj.stock)-item.qty,updated_at:new Date()});
+    checked.forEach(c=>{
+      const p=find_('Products','id',c.id);
+      updateFields_('Products',p.row,{stock:num_(p.obj.stock)-c.qty,updated_at:new Date()});
     });
     const orderId='EL-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,6).toUpperCase();
     const rate=num_(getSetting_('exchange_rate'))||15000;
     const total=currency==='SYP'?subtotal*rate:subtotal;
-    const details=checked.map(item=>({id:item.id,name:item.name,qty:item.qty,unit_price:item.price,line_total:item.price*item.qty}));
-    const summary=checked.map(item=>item.name+' × '+item.qty).join(' | ');
-    appendObject_('Orders',{order_id:orderId,date:new Date(),customer_phone:phone,customer_name:String(customer.obj.name),address,items_json:JSON.stringify(details),items_summary:summary,subtotal,total,currency,status:'جديد',admin_note:'',request_id:requestId});
-    return orderResponseFromRow_({order_id:orderId,date:new Date(),customer_phone:phone,customer_name:customer.obj.name,address,items_json:JSON.stringify(details),items_summary:summary,subtotal,total,currency,status:'جديد'},customer.obj,false,false);
+    const messageTotal=total.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
+    const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
+    append_('Orders',[orderId,new Date(),phone,String(customer.obj.name),address,JSON.stringify(details),summary.join(' | '),subtotal,total,currency,'جديد','']);
+    const waMessage=[
+      'طلب جديد من متجر النخبة','رقم الطلب: '+orderId,
+      ...details.map(x=>x.name+' × '+x.qty+' — '+x.line_total.toFixed(2)+' USD'),
+      'الإجمالي: '+messageTotal,'الزبون: '+customer.obj.name,'الهاتف: '+phone,'العنوان: '+address
+    ].join('\n');
+    return {ok:true,order_id:orderId,total,currency,whatsapp:getSetting_('admin_whatsapp'),message:waMessage};
   } finally { lock.releaseLock(); }
-}
-
-function getMyOrders(token) {
-  const phone=requireCustomer_(token);
-  const orders=readObjects_('Orders').filter(o=>String(o.customer_phone)===phone)
-    .sort((a,b)=>new Date(b.date||0).getTime()-new Date(a.date||0).getTime())
-    .slice(0,50).map(o=>({
-      order_id:String(o.order_id||''),date:o.date||'',customer_name:String(o.customer_name||''),
-      customer_phone:String(o.customer_phone||''),address:String(o.address||''),
-      items:parseOrderItems_(o.items_json),items_summary:String(o.items_summary||''),
-      subtotal:num_(o.subtotal),total:num_(o.total),currency:String(o.currency||'USD'),status:String(o.status||'جديد')
-    }));
-  return cleanForClient_(orders);
-}
-
-function updateMyOrder(token,payload) {
-  payload=payload||{};
-  const phone=requireCustomer_(token), lock=LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    const orderId=clean_(payload&&payload.order_id,100), order=find_('Orders','order_id',orderId);
-    if (!order||String(order.obj.customer_phone)!==phone) throw new Error('الطلب غير موجود في حسابك.');
-    const customer=find_('Customers','phone',phone);
-    if (!customer) throw new Error('الحساب غير موجود.');
-    ensureColumn_('Orders','request_id');
-    const requestId=normalizeRequestId_(payload.request_id);
-    const repeated=readObjects_('Orders').find(o=>hasRequestId_(o.request_id,requestId));
-    if (repeated) {
-      if (String(repeated.order_id)!==orderId||String(repeated.customer_phone)!==phone) throw new Error('رقم تعديل الطلب مكرر لطلب آخر.');
-      return orderResponseFromRow_(repeated,customer.obj,true,true);
-    }
-    if (String(order.obj.status||'جديد')!=='جديد') throw new Error('لا يمكن تعديل الطلب بعد بدء تجهيزه أو إكماله.');
-    const address=clean_(payload.address||customer.obj.address,350);
-    if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
-    const cartItems=normalizeOrderItems_(payload.items), products=readObjects_('Products');
-    const productById=Object.create(null), stockAfterReturn=Object.create(null);
-    products.forEach(p=>{const row=find_('Products','id',p.id);if(row)productById[String(p.id)]={row:row.row,obj:p};});
-    const oldItems=parseOrderItems_(order.obj.items_json);
-    if (!oldItems.length) throw new Error('لا يمكن تعديل هذا الطلب لأنه لا يحتوي على تفاصيل منتجات قابلة للتعديل.');
-    oldItems.forEach(item=>{
-      const id=String(item.id||''), p=productById[id], qty=Math.floor(num_(item.qty));
-      if (!id||qty<1) return;
-      if (p) {
-        if (stockAfterReturn[id]===undefined) stockAfterReturn[id]=num_(p.obj.stock);
-        stockAfterReturn[id]+=qty;
-      }
-    });
-    const checked=cartItems.map(item=>{
-      const p=productById[item.id];
-      if (!p||!bool_(p.obj.active)) throw new Error('أحد المنتجات لم يعد متاحاً.');
-      const available=stockAfterReturn[item.id]!==undefined?stockAfterReturn[item.id]:num_(p.obj.stock);
-      if (available<item.qty) throw new Error('الكمية غير كافية للمنتج: '+p.obj.name);
-      stockAfterReturn[item.id]=available-item.qty;
-      const price=bool_(p.obj.is_offer)&&num_(p.obj.offer_price)>0?num_(p.obj.offer_price):num_(p.obj.price);
-      return {id:item.id,qty:item.qty,price,name:String(p.obj.name)};
-    });
-    const subtotal=checked.reduce((sum,item)=>sum+item.price*item.qty,0), currency=payload.currency==='SYP'?'SYP':'USD';
-    const rate=num_(getSetting_('exchange_rate'))||15000, total=currency==='SYP'?subtotal*rate:subtotal;
-    const details=checked.map(item=>({id:item.id,name:item.name,qty:item.qty,unit_price:item.price,line_total:item.price*item.qty}));
-    const summary=checked.map(item=>item.name+' × '+item.qty).join(' | ');
-    Object.keys(stockAfterReturn).forEach(id=>updateFields_('Products',productById[id].row,{stock:stockAfterReturn[id],updated_at:new Date()}));
-    const requestIds=String(order.obj.request_id||'').split(',').map(x=>x.trim()).filter(Boolean);
-    if (!requestIds.includes(requestId)) requestIds.push(requestId);
-    updateFields_('Orders',order.row,{address,items_json:JSON.stringify(details),items_summary:summary,subtotal,total,currency,request_id:requestIds.join(',')});
-    const updated=find_('Orders','order_id',orderId);
-    return orderResponseFromRow_(updated.obj,customer.obj,false,true);
-  } finally { lock.releaseLock(); }
-}
-
-function normalizeOrderItems_(items) {
-  if (!Array.isArray(items)||!items.length||items.length>100) throw new Error('السلة فارغة أو تحتوي على عدد غير صالح من المنتجات.');
-  const quantities=Object.create(null);
-  items.forEach(item=>{
-    const id=clean_(item&&item.id,100), qty=Math.floor(num_(item&&item.qty));
-    if (!id||qty<1||qty>999) throw new Error('كمية أو منتج غير صالح.');
-    quantities[id]=(quantities[id]||0)+qty;
-    if (quantities[id]>999) throw new Error('الكمية القصوى للمنتج هي 999.');
-  });
-  return Object.keys(quantities).map(id=>({id,qty:quantities[id]}));
-}
-
-function parseOrderItems_(json) {
-  try {const items=JSON.parse(String(json||'[]'));return Array.isArray(items)?items:[];} catch(e) {return [];}
-}
-
-function hasRequestId_(stored,value) {
-  return String(stored||'').split(',').map(x=>x.trim()).includes(String(value||''));
-}
-
-function normalizeRequestId_(value) {
-  const id=clean_(value,120);
-  return /^[A-Za-z0-9_-]{8,120}$/.test(id)?id:('REQ-'+Utilities.getUuid());
-}
-
-function formatOrderAmount_(amount,currency,rate) {
-  const value=currency==='SYP'?amount*rate:amount;
-  return value.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
-}
-
-function orderWhatsAppMessage_(orderId,customer,phone,address,items,currency,rate,subtotal,updated) {
-  const lines=items.map((item,index)=>[
-    (index+1)+'. '+item.name,
-    '   الكمية: '+item.qty,
-    '   سعر الوحدة: '+formatOrderAmount_(item.price,currency,rate),
-    '   إجمالي الصنف: '+formatOrderAmount_(item.price*item.qty,currency,rate)
-  ].join('\n'));
-  return [
-    (updated?'تعديل طلب':'طلب جديد')+' — '+(getSetting_('store_name')||'متجر النخبة'),
-    'رقم الطلب: '+orderId,
-    '',
-    'بيانات الزبون',
-    'الاسم: '+String(customer.name||''),
-    'رقم الهاتف: '+phone,
-    'عنوان التوصيل: '+address,
-    '',
-    'تفاصيل المنتجات',
-    ...lines,
-    '',
-    'المجموع العام: '+formatOrderAmount_(subtotal,currency,rate)
-  ].join('\n');
-}
-
-function orderResponseFromRow_(order,customer,duplicate,updated) {
-  const currency=String(order.currency||'USD')==='SYP'?'SYP':'USD';
-  const rate=num_(getSetting_('exchange_rate'))||15000;
-  const items=parseOrderItems_(order.items_json).map(item=>({
-    id:String(item.id||''),name:String(item.name||item.id||'منتج'),qty:Math.max(0,Math.floor(num_(item.qty))),
-    price:num_(item.unit_price!==undefined?item.unit_price:item.price)
-  })).filter(item=>item.qty>0);
-  const subtotal=order.subtotal!==''&&order.subtotal!=null?num_(order.subtotal):items.reduce((sum,item)=>sum+item.price*item.qty,0);
-  const total=order.total!==''&&order.total!=null?num_(order.total):(currency==='SYP'?subtotal*rate:subtotal);
-  const phone=String(order.customer_phone||customer.phone||'');
-  return {
-    ok:true,order_id:String(order.order_id||''),total,currency,duplicate:!!duplicate,updated:!!updated,
-    whatsapp:getSetting_('admin_whatsapp'),
-    message:orderWhatsAppMessage_(String(order.order_id||''),customer,phone,String(order.address||''),items,currency,rate,subtotal,!!updated)
-  };
 }
 
 /* لوحة المدير */
@@ -572,11 +437,9 @@ function uploadProductImage(token,dataUrl,mime,name) {
 function getDB_(){return SpreadsheetApp.openById(DB_ID);}
 function ensureDb_(){const ss=getDB_();if(!ss.getSheetByName('Products'))initDatabase();}
 function sheet_(name){const s=getDB_().getSheetByName(name);if(!s)throw new Error('قاعدة البيانات غير مهيأة. شغّل initDatabase.');return s;}
-function ensureColumn_(name,column){const s=sheet_(name),last=Math.max(s.getLastColumn(),1),headers=s.getRange(1,1,1,last).getValues()[0].map(String);if(!headers.includes(column))s.getRange(1,last+1).setValue(column);}
 function readObjects_(name){const s=sheet_(name),v=s.getDataRange().getValues();if(v.length<2)return [];const h=v[0].map(String);return v.slice(1).filter(r=>r.some(x=>x!==''&&x!==null)).map(r=>{const o={};h.forEach((k,i)=>o[k]=r[i]);return o;});}
 function find_(name,key,value){const s=sheet_(name),v=s.getDataRange().getValues();if(!v.length)return null;const i=v[0].indexOf(key);if(i<0)return null;for(let n=1;n<v.length;n++)if(String(v[n][i])===String(value))return {row:n+1,obj:Object.fromEntries(v[0].map((k,j)=>[k,v[n][j]]))};return null;}
 function append_(name,row){sheet_(name).appendRow(row);}
-function appendObject_(name,obj){const s=sheet_(name),headers=s.getRange(1,1,1,s.getLastColumn()).getValues()[0].map(String);s.appendRow(headers.map(key=>Object.prototype.hasOwnProperty.call(obj,key)?obj[key]:''));}
 function updateFields_(name,row,fields){const s=sheet_(name),h=s.getRange(1,1,1,s.getLastColumn()).getValues()[0];Object.keys(fields).forEach(k=>{const i=h.indexOf(k);if(i>=0)s.getRange(row,i+1).setValue(fields[k]);});}
 function getSettings_(){const out={};readObjects_('Settings').forEach(r=>out[String(r.key)]=String(r.value));return out;}
 function getSetting_(k){const r=find_('Settings','key',k);return r?String(r.obj.value):'';}
