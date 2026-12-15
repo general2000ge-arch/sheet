@@ -303,14 +303,22 @@ function updateMyOrder(token,orderId,payload) {
       return name+': قبل '+(oldQty[key]||0)+'، بعد '+(requested[key]||0);
     });
     const message=[
-      'تحديث على طلب — '+(getSetting_('store_name')||'متجر النخبة'),
-      'رقم الفاتورة / الطلب: '+id,
+      'تم تعديل الطلب رقم '+id+'، والطلب الجديد هو:',
+      'المتجر: '+(getSetting_('store_name')||'متجر النخبة'),
       'الزبون: '+String(order.obj.customer_name||''),
       'الهاتف: '+phone,
       'عنوان التوصيل السابق: '+String(order.obj.address||''),
       'عنوان التوصيل بعد التعديل: '+address,
       '',
-      'التعديلات على الكميات:',
+      'تفاصيل الطلب الجديد:',
+      ...checked.map((item,index)=>[
+        (index+1)+'. '+item.name,
+        '   الكمية: '+item.qty,
+        '   سعر الوحدة: '+formatOrderAmount_(item.unit_price,currency,rate),
+        '   إجمالي الصنف: '+formatOrderAmount_(item.line_total,currency,rate)
+      ].join('\n')),
+      '',
+      'ملخص التعديلات على الكميات:',
       ...changes,
       '',
       'الإجمالي السابق: '+formatOrderAmount_(num_(order.obj.total),currency,1),
@@ -330,12 +338,23 @@ function deleteMyOrder(token,orderId) {
     if(!order||!orderBelongsToPhone_(order.obj,phone))throw new Error('الطلب غير موجود في حسابك.');
     if(String(order.obj.status||'جديد')!=='جديد')throw new Error('لا يمكن حذف الطلب بعد بدء تجهيزه أو تسليمه.');
     let items=[];try{items=JSON.parse(order.obj.items_json||'[]');}catch(e){throw new Error('تعذر قراءة تفاصيل الطلب.');}
+    const message=[
+      'تم حذف الطلب رقم: '+id,
+      'معلومات الزبون:',
+      'الاسم: '+String(order.obj.customer_name||''),
+      'رقم الهاتف: '+String(order.obj.customer_phone||phone),
+      'عنوان التوصيل: '+String(order.obj.address||''),
+      '',
+      'تفاصيل الطلب المحذوف:',
+      ...items.map((item,index)=>(index+1)+'. '+String(item.name||item.id)+' × '+Math.max(0,Math.floor(num_(item.qty)))),
+      'الإجمالي: '+formatOrderAmount_(num_(order.obj.total),String(order.obj.currency||'USD'),1)
+    ].join('\n');
     items.forEach(item=>{
       const product=find_('Products','id',String(item.id));
       if(product)updateFields_('Products',product.row,{stock:num_(product.obj.stock)+Math.max(0,Math.floor(num_(item.qty))),updated_at:new Date()});
     });
     sheet_('Orders').deleteRow(order.row);
-    return {ok:true,order_id:id};
+    return {ok:true,order_id:id,whatsapp:getSetting_('admin_whatsapp'),message};
   } finally {lock.releaseLock();}
 }
 
