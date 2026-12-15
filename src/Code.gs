@@ -125,7 +125,7 @@ function registerCustomer(payload) {
   ensureDb_();
   const phone=clean_(payload.phone,25), name=clean_(payload.name,100);
   const password=String(payload.password||''), address=clean_(payload.address,350);
-  if (!/^[0-9+]{7,20}$/.test(phone)) throw new Error('رقم الهاتف غير صحيح.');
+  if (!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
   if (name.length<2) throw new Error('يرجى إدخال الاسم.');
   if (password.length<8) throw new Error('كلمة المرور يجب ألا تقل عن 8 أحرف.');
   const lock=LockService.getScriptLock(); lock.waitLock(15000);
@@ -140,6 +140,7 @@ function registerCustomer(payload) {
 function loginCustomer(payload) {
   ensureDb_();
   const phone=clean_(payload.phone,25), password=String(payload.password||'');
+  if (!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
   const r=find_('Customers','phone',phone);
   if (!r) throw new Error('رقم الهاتف غير مسجل. تحقق من الرقم أو أنشئ حساباً جديداً.');
   if (passwordHash_(password,String(r.obj.salt))!==String(r.obj.password_hash))
@@ -341,7 +342,7 @@ function deleteCategory(token,id) {
 function saveCustomerByAdmin(token,c) {
   requireAdmin_(token);
   const phone=clean_(c.phone,25), name=clean_(c.name,100), address=clean_(c.address,350);
-  if(!/^[0-9+]{7,20}$/.test(phone)) throw new Error('رقم الهاتف غير صحيح.');
+  if(!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
   if(name.length<2) throw new Error('اسم الزبون مطلوب.');
   const r=find_('Customers','phone',phone);
   if(r) {
@@ -371,6 +372,7 @@ function saveOrderByAdmin(token,o) {
   const address=clean_(o.address,350), total=num_(o.total);
   const status=clean_(o.status,40)||'جديد';
   if(!name||!phone||!address) throw new Error('اسم الزبون والهاتف والعنوان مطلوبة.');
+  if(!/^0\d{9}$/.test(phone)) throw new Error('رقم الهاتف يجب أن يتكون من 10 أرقام بالضبط ويبدأ بالرقم 0.');
   if(!['جديد','قيد التجهيز','مكتمل','ملغي'].includes(status)) throw new Error('حالة الطلب غير صالحة.');
   const fields={order_id:id,customer_phone:phone,customer_name:name,address,total,currency:o.currency==='SYP'?'SYP':'USD',status,admin_note:clean_(o.admin_note,500)};
   const r=find_('Orders','order_id',id);
