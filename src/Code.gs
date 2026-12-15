@@ -194,7 +194,7 @@ function createOrder(token, payload) {
       if (!p) throw new Error('أحد المنتجات لم يعد متاحاً.');
       if (num_(p.stock)<qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
       const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
-      checked.push({id,qty,price,name:String(p.name)});
+      checked.push({id,qty,price,name:String(p.name),category:String(p.category||'')});
       subtotal+=price*qty;
       summary.push(String(p.name)+' × '+qty);
     });
@@ -205,16 +205,38 @@ function createOrder(token, payload) {
     const orderId='EL-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,6).toUpperCase();
     const rate=num_(getSetting_('exchange_rate'))||15000;
     const total=currency==='SYP'?subtotal*rate:subtotal;
-    const messageTotal=total.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
     const details=checked.map(c=>({id:c.id,name:c.name,qty:c.qty,unit_price:c.price,line_total:c.price*c.qty}));
     append_('Orders',[orderId,new Date(),phone,String(customer.obj.name),address,JSON.stringify(details),summary.join(' | '),subtotal,total,currency,'جديد','']);
+    const storeName=getSetting_('store_name')||'متجر النخبة';
     const waMessage=[
-      'طلب جديد من متجر النخبة','رقم الطلب: '+orderId,
-      ...details.map(x=>x.name+' × '+x.qty+' — '+x.line_total.toFixed(2)+' USD'),
-      'الإجمالي: '+messageTotal,'الزبون: '+customer.obj.name,'الهاتف: '+phone,'العنوان: '+address
+      'طلب جديد — '+storeName,
+      'رقم الطلب: '+orderId,
+      'التاريخ: '+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd HH:mm'),
+      '',
+      'بيانات الزبون:',
+      'الاسم: '+String(customer.obj.name),
+      'رقم الهاتف: '+phone,
+      'عنوان التوصيل: '+address,
+      '',
+      'تفاصيل السلة:',
+      ...checked.map((item,index)=>[
+        (index+1)+'. '+item.name,
+        ...(item.category?['   التصنيف: '+item.category]:[]),
+        '   الكمية: '+item.qty,
+        '   سعر الوحدة: '+formatOrderAmount_(item.price,currency,rate),
+        '   إجمالي الصنف: '+formatOrderAmount_(item.price*item.qty,currency,rate)
+      ].join('\n')),
+      '',
+      'المجموع الفرعي: '+formatOrderAmount_(subtotal,currency,rate),
+      'المجموع الكلي: '+formatOrderAmount_(total,currency,1)
     ].join('\n');
     return {ok:true,order_id:orderId,total,currency,whatsapp:getSetting_('admin_whatsapp'),message:waMessage};
   } finally { lock.releaseLock(); }
+}
+
+function formatOrderAmount_(amount,currency,rate) {
+  const value=currency==='SYP'?amount*rate:amount;
+  return value.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
 }
 
 /* لوحة المدير */
