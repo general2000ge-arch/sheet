@@ -37,7 +37,7 @@ function initDatabase() {
   const defaults = {
     store_name:'متجر النخبة', store_logo:'', hero_banner:'',
     admin_whatsapp:'963900000000', exchange_rate:'15000',
-    currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة',
+    currency_default:'USD', store_description:'تسوّق بثقة مع متجر النخبة', allow_unlimited_stock:'false',
     admin_salt:'', admin_password_hash:'', image_folder_id:''
   };
   const existing = getSettings_();
@@ -74,7 +74,8 @@ function getPublicStoreData() {
       store_name:s.store_name||'متجر النخبة', store_logo:s.store_logo||'',
       hero_banner:s.hero_banner||'', store_description:s.store_description||'',
       admin_whatsapp:s.admin_whatsapp||'', exchange_rate:num_(s.exchange_rate)||15000,
-      currency_default:s.currency_default==='SYP'?'SYP':'USD'
+      currency_default:s.currency_default==='SYP'?'SYP':'USD',
+      allow_unlimited_stock:bool_(s.allow_unlimited_stock)
     },
     products
   };
@@ -199,20 +200,20 @@ function createOrder(token, payload) {
     if (!address) throw new Error('يرجى إدخال عنوان التوصيل.');
     const currency=payload.currency==='SYP'?'SYP':'USD';
     if (!Array.isArray(payload.items)||!payload.items.length) throw new Error('السلة فارغة.');
-    const all=readObjects_('Products'), checked=[], summary=[];
+    const all=readObjects_('Products'), checked=[], summary=[],unlimitedStock=bool_(getSetting_('allow_unlimited_stock'));
     let subtotal=0;
     payload.items.forEach(item=>{
       const id=clean_(item.id,100), qty=Math.floor(num_(item.qty));
       if (qty<1||qty>999) throw new Error('كمية غير صحيحة.');
       const p=all.find(x=>String(x.id)===id&&bool_(x.active));
       if (!p) throw new Error('أحد المنتجات لم يعد متاحاً.');
-      if (num_(p.stock)<qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
+      if (!unlimitedStock&&num_(p.stock)<qty) throw new Error('الكمية غير كافية للمنتج: '+p.name);
       const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
       checked.push({id,qty,price,name:String(p.name),category:String(p.category||'')});
       subtotal+=price*qty;
       summary.push(String(p.name)+' × '+qty);
     });
-    checked.forEach(c=>{
+    if(!unlimitedStock)checked.forEach(c=>{
       const p=find_('Products','id',c.id);
       updateFields_('Products',p.row,{stock:num_(p.obj.stock)-c.qty,updated_at:new Date()});
     });
@@ -293,15 +294,15 @@ function updateMyOrder(token,orderId,payload) {
     let oldItems=[];try{oldItems=JSON.parse(order.obj.items_json||'[]');}catch(e){throw new Error('تعذر قراءة تفاصيل الطلب.');}
     const oldQty={};oldItems.forEach(x=>{const key=String(x.id);oldQty[key]=(oldQty[key]||0)+Math.max(0,Math.floor(num_(x.qty)));});
     const requested={};payload.items.forEach(item=>{const key=clean_(item.id,100),qty=Math.floor(num_(item.qty));if(!key||qty<1||qty>999)throw new Error('تحقق من كميات المنتجات.');requested[key]=(requested[key]||0)+qty;});
-    const products=readObjects_('Products'),checked=[];let subtotal=0;
+    const products=readObjects_('Products'),checked=[],unlimitedStock=bool_(getSetting_('allow_unlimited_stock'));let subtotal=0;
     Object.keys(requested).forEach(key=>{
       const p=products.find(x=>String(x.id)===key&&bool_(x.active));if(!p)throw new Error('أحد المنتجات لم يعد متاحاً.');
-      if(num_(p.stock)+(oldQty[key]||0)<requested[key])throw new Error('الكمية غير كافية للمنتج: '+p.name);
+      if(!unlimitedStock&&num_(p.stock)+(oldQty[key]||0)<requested[key])throw new Error('الكمية غير كافية للمنتج: '+p.name);
       const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
       checked.push({id:key,name:String(p.name),qty:requested[key],unit_price:price,line_total:price*requested[key]});subtotal+=price*requested[key];
     });
     const allIds=new Set(Object.keys(oldQty).concat(Object.keys(requested)));
-    allIds.forEach(key=>{const p=find_('Products','id',key);if(p)updateFields_('Products',p.row,{stock:num_(p.obj.stock)+(oldQty[key]||0)-(requested[key]||0),updated_at:new Date()});});
+    if(!unlimitedStock)allIds.forEach(key=>{const p=find_('Products','id',key);if(p)updateFields_('Products',p.row,{stock:num_(p.obj.stock)+(oldQty[key]||0)-(requested[key]||0),updated_at:new Date()});});
     const currency=String(order.obj.currency||'USD'),rate=num_(getSetting_('exchange_rate'))||15000,total=currency==='SYP'?subtotal*rate:subtotal;
     const oldNames={};oldItems.forEach(x=>oldNames[String(x.id)]=String(x.name||x.id));
     const changes=[...allIds].map(key=>{
@@ -355,7 +356,7 @@ function deleteMyOrder(token,orderId) {
       ...items.map((item,index)=>(index+1)+'. '+String(item.name||item.id)+' × '+Math.max(0,Math.floor(num_(item.qty)))),
       'الإجمالي: '+formatOrderAmount_(num_(order.obj.total),String(order.obj.currency||'USD'),1)
     ].join('\n');
-    items.forEach(item=>{
+    if(!bool_(getSetting_('allow_unlimited_stock')))items.forEach(item=>{
       const product=find_('Products','id',String(item.id));
       if(product)updateFields_('Products',product.row,{stock:num_(product.obj.stock)+Math.max(0,Math.floor(num_(item.qty))),updated_at:new Date()});
     });
@@ -457,8 +458,9 @@ function setOrderStatus(token,id,status,note) {
   try {
     const r=find_('Orders','order_id',clean_(id,100));
     if (!r) throw new Error('الطلب غير موجود.');
+    const unlimitedStock=bool_(getSetting_('allow_unlimited_stock'));
     const old=String(r.obj.status||'');
-    if (status==='ملغي'&&old!=='ملغي') {
+    if (!unlimitedStock&&status==='ملغي'&&old!=='ملغي') {
       let items=[]; try {items=JSON.parse(r.obj.items_json||'[]');} catch(e){}
       items.forEach(item=>{
         const p=find_('Products','id',item.id);
@@ -536,7 +538,7 @@ function saveOrderByAdmin(token,o) {
   if(r) {
     const oldStatus=String(r.obj.status||'');
     if(oldStatus==='ملغي' && status!=='ملغي') throw new Error('لا يمكن إعادة تفعيل طلب ملغي تلقائياً؛ أنشئ طلباً جديداً.');
-    if(status==='ملغي' && oldStatus!=='ملغي') {
+    if(!bool_(getSetting_('allow_unlimited_stock'))&&status==='ملغي' && oldStatus!=='ملغي') {
       let items=[]; try { items=JSON.parse(r.obj.items_json||'[]'); } catch(e) {}
       items.forEach(item=>{
         const product=find_('Products','id',item.id);
@@ -558,7 +560,7 @@ function deleteOrder(token,id) {
 
 function saveStoreSettings(token,s) {
   requireAdmin_(token);
-  ['store_name','store_logo','hero_banner','admin_whatsapp','exchange_rate','store_description','currency_default'].forEach(k=>{
+  ['store_name','store_logo','hero_banner','admin_whatsapp','exchange_rate','store_description','currency_default','allow_unlimited_stock'].forEach(k=>{
     if (s[k]!==undefined) setSetting_(k,String(s[k]));
   });
   if (s.new_admin_password) {
