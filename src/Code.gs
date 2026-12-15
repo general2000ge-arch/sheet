@@ -247,6 +247,42 @@ function formatOrderAmount_(amount,currency,rate) {
   return value.toLocaleString('en-US',{maximumFractionDigits:2})+(currency==='SYP'?' ل.س':' $');
 }
 
+function getMyOrders(token) {
+  const phone=requireCustomer_(token);
+  return readObjects_('Orders').filter(o=>String(o.customer_phone)===phone).map(o=>{
+    let items=[];try{items=JSON.parse(o.items_json||'[]');}catch(e){}
+    return cleanForClient_({order_id:String(o.order_id),date:o.date,address:String(o.address||''),items,items_summary:String(o.items_summary||''),subtotal:num_(o.subtotal),total:num_(o.total),currency:String(o.currency||'USD'),status:String(o.status||'جديد'),admin_note:String(o.admin_note||'')});
+  }).reverse();
+}
+
+function updateMyOrder(token,orderId,payload) {
+  const phone=requireCustomer_(token),id=clean_(orderId,100);payload=payload||{};
+  const lock=LockService.getScriptLock();lock.waitLock(20000);
+  try {
+    const order=find_('Orders','order_id',id);
+    if(!order||String(order.obj.customer_phone)!==phone)throw new Error('الطلب غير موجود في حسابك.');
+    if(String(order.obj.status||'جديد')!=='جديد')throw new Error('لا يمكن تعديل الطلب بعد بدء تجهيزه أو تسليمه.');
+    const address=clean_(payload.address,350);
+    if(!address)throw new Error('يرجى إدخال عنوان التوصيل.');
+    if(!Array.isArray(payload.items)||!payload.items.length)throw new Error('يجب أن يحتوي الطلب على منتج واحد على الأقل.');
+    let oldItems=[];try{oldItems=JSON.parse(order.obj.items_json||'[]');}catch(e){throw new Error('تعذر قراءة تفاصيل الطلب.');}
+    const oldQty={};oldItems.forEach(x=>{const key=String(x.id);oldQty[key]=(oldQty[key]||0)+Math.max(0,Math.floor(num_(x.qty)));});
+    const requested={};payload.items.forEach(item=>{const key=clean_(item.id,100),qty=Math.floor(num_(item.qty));if(!key||qty<1||qty>999)throw new Error('تحقق من كميات المنتجات.');requested[key]=(requested[key]||0)+qty;});
+    const products=readObjects_('Products'),checked=[];let subtotal=0;
+    Object.keys(requested).forEach(key=>{
+      const p=products.find(x=>String(x.id)===key&&bool_(x.active));if(!p)throw new Error('أحد المنتجات لم يعد متاحاً.');
+      if(num_(p.stock)+(oldQty[key]||0)<requested[key])throw new Error('الكمية غير كافية للمنتج: '+p.name);
+      const price=bool_(p.is_offer)&&num_(p.offer_price)>0?num_(p.offer_price):num_(p.price);
+      checked.push({id:key,name:String(p.name),qty:requested[key],unit_price:price,line_total:price*requested[key]});subtotal+=price*requested[key];
+    });
+    const allIds=new Set(Object.keys(oldQty).concat(Object.keys(requested)));
+    allIds.forEach(key=>{const p=find_('Products','id',key);if(p)updateFields_('Products',p.row,{stock:num_(p.obj.stock)+(oldQty[key]||0)-(requested[key]||0),updated_at:new Date()});});
+    const currency=String(order.obj.currency||'USD'),rate=num_(getSetting_('exchange_rate'))||15000,total=currency==='SYP'?subtotal*rate:subtotal;
+    updateFields_('Orders',order.row,{address,items_json:JSON.stringify(checked),items_summary:checked.map(x=>x.name+' × '+x.qty).join(' | '),subtotal,total,updated_at:new Date()});
+    return {ok:true,order_id:id};
+  } finally {lock.releaseLock();}
+}
+
 /* لوحة المدير */
 function adminLogin(password) {
   ensureDb_();
